@@ -1,5 +1,11 @@
 # SonicClue
 
+<!-- CDL brand -->
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects) · [Branding guide](CDL_BRANDING.md)
+<!-- /CDL brand -->
+
 **Affordable sound and vibration cause investigation**, by Circuit Drift Labs.
 
 SonicClue helps you find out *what* is making an unwanted noise or vibration, *how* it reaches you, and *whether a fix worked*. It does not just show frequency graphs. It guides you through controlled tests (switching equipment off and on, adding isolation, decoupling a contact sensor, disconnecting a microphone, tapping objects), checks that each comparison is valid, and keeps an evidence ledger. From that ledger it ranks competing explanations and recommends the next test that would best separate them. It says "inconclusive" when the evidence does not support a conclusion, and it never treats correlation as proof of cause.
