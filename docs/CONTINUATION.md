@@ -4,16 +4,20 @@ Updated 2026-12-02 (Pacific). Read [Delivery coordination](DELIVERY_STATUS.md)
 for evidence and [the canonical backlog](specs/matrices/backlog.csv) for product
 status. Do not replace that backlog with another task list.
 
-## Resume the existing integration
+## Resume from the published integration
 
-Repository: `djshellshoxxx/SoniClue`. Starting main:
-`110eec6753400c214b26787f5a7ae51e80b757eb`.
-Reuse existing PR #8 / `claude/relaxed-pasteur-x7uju6`; no new PR is needed.
-Its original remote head was `f57a584bbf06d864c84b57b90b43f75caba0c61c`.
-The current local application source is `60406b2` (including the independently
-reviewed GUI correction originally committed as `91c6329`). All worker patches
-are integrated locally; workers are finished. Root owns the remaining build,
-ledger and remote integration steps.
+Repository: `djshellshoxxx/SoniClue`. Starting main was
+`110eec6753400c214b26787f5a7ae51e80b757eb`. Work is published in existing
+[PR #8](https://github.com/djshellshoxxx/SoniClue/pull/8), branch
+`claude/relaxed-pasteur-x7uju6`; no replacement PR is needed. Application commit
+`f57a0a0d1b9cdcf9bb7004faca7cd951d70d2da8` exactly matches verified source tree
+`64b6269dc0f870eddb3f757135e5b4b64d2a77db`; subsequent checkpoint commits only
+update engineering records. Fetch the **current** main/PR head and inspect its
+checks before acting. If PR #8 has already merged, do not republish its fixes.
+
+The original heads of PRs #8, #9 and #11 are explicit parents of the published
+application commit. PR #9/#11 were closed as consolidated; no branches were
+deleted. All implementation workers are finished and have no outstanding edits.
 
 ## Work already completed and independently reviewed
 
@@ -44,28 +48,30 @@ combined attempt was externally SIGKILLed after 247 completed cases; the environ
 restarted and the pinned runtime was restored before the successful full rerun.
 Contracts: 94 files, examples: 47/47, numerical vectors: 12/12 and prompt checks: 422/422 passed.
 
-1. Preserve the completed GUI repair. All seven new widget regressions failed on
-   the original source and pass on the patch; the independent reviewer reran all
-   seven, and all 22 existing GUI cases still pass. Case changes clear old rendered
-   analysis/comparison evidence immediately, while ordinary same-case refreshes
-   retain legitimate current results. No further GUI implementation is pending.
+1. Inspect PR #8's latest head and both Linux/Windows test and standalone-build
+   gates. Do not use success from a superseded SHA. If checks fail, reproduce and
+   repair the failure on this existing branch, then review/retest. If checks are
+   still queued, preserve that pending status rather than treating it as a pass.
+2. When current-head required checks pass and review remains satisfied, merge
+   with the expected head SHA, verify integrated main and inspect wiki-sync.
+   Distinguish a genuinely published wiki from the workflow's documented skip
+   for a disabled or uninitialized wiki. The original #9/#11 heads are preserved;
+   there is no remaining branch-content recovery task.
+3. Preserve the completed GUI repair: all seven new widget regressions failed on
+   the old source, then passed after independent review; all 22 existing GUI cases
+   also pass. Case changes clear stale rendered/actionable evidence, while
+   same-case refresh retains legitimate current results. No GUI repair remains.
+4. Local frozen build/smoke also passed (clean `5c8ac0e`, tree identical to f57a0a0).
+   Build id and source/archive hashes are in DELIVERY_STATUS. The host used
+   glibc 2.41, so this does not substitute for CI's Ubuntu 22.04/Windows gates.
+5. Continue with newly demonstrated software defects or external qualifications
+   as resources become available. Avoid repeating completed audits or claiming
+   physical accuracy from synthetic data. Keep the existing backlog current.
 
-2. Verify any subsequent changes with the commands below; the integrated code
-   suite already passed. Record actual counts and resource interruptions separately. Do not disable assertions,
-   weaken numerical thresholds or substitute historical results.
-3. Build/smoke the frozen application if the environment permits; exact-head
-   Linux/Windows CI and standalone builds remain required for merge. Local
-   container/offscreen tests cannot qualify physical devices or desktop VMs.
-4. Publish an ancestry-preserving PR #8 candidate with the reviewed PR #9 head
-   `1159e8f248ebd715492f44db7080600db2525590` retained as a parent. Preserve original
-   PR #8 history as well. Recheck remote refs before writing; use expected-head
-   leases without force. Merge only after independent review and current-head
-   tests/build gates pass; then verify main and actual wiki publication.
-5. Close redundant PR #9/#11 only after their useful content/history is safely
-   preserved in the combined candidate or merged main. No branch deletion is
-   necessary. Existing merged/squashed branch dispositions are in DELIVERY_STATUS.
-6. Reassess remaining actionable software defects without repeating the same
-   audit. External/manual gates stay open until actual evidence is available.
+Verification commands below apply to subsequent changes. The complete local
+333-test gate already passed; an initial SIGKILL interruption was separately
+recorded and followed by a successful full rerun. The restored runtime audit
+covers all 32 pins and reports no known advisories.
 
 ```bash
 python -m pip install -r requirements.lock
@@ -94,5 +100,5 @@ No physical audio interface/sensor is qualified. Remaining gates include actual
 hardware and reference-machine tests, real-world diagnostic validation, clean
 Windows/Ubuntu desktop and AppImage/FUSE walkthroughs, NVDA/Orca accessibility,
 owner-selected licence, signing credentials, ASIO licensing and bridge hardware.
-The last checked main is unchanged; CI run 47024021466 for PR #9 passed Linux/Windows tests; standalone builds were
-still running/queued at the last check. Pending builds are not passed. No release or deployment occurred.
+Live merge/CI status is recorded on PR #8; this file preserves the publication
+checkpoint and continuation criteria. No release or deployment was performed.

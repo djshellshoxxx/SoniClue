@@ -1,11 +1,16 @@
 # Delivery coordination
 
-## Current engineering cycle — 2026-12-02 (Pacific)
+## Verified engineering checkpoint — 2026-12-02 (Pacific)
 
 Repository: `djshellshoxxx/SoniClue`. Starting main revision:
 `110eec6753400c214b26787f5a7ae51e80b757eb`.
-The integration candidate reuses `claude/relaxed-pasteur-x7uju6` / PR #8 and
-incorporates the reviewed developer-wiki work from PR #9. No new feature scope,
+The published integration candidate reuses `claude/relaxed-pasteur-x7uju6` /
+[PR #8](https://github.com/djshellshoxxx/SoniClue/pull/8). Application commit
+`f57a0a0d1b9cdcf9bb7004faca7cd951d70d2da8` preserves the original PR #8, #9 and
+#11 heads as parents. Its tree `64b6269dc0f870eddb3f757135e5b4b64d2a77db` exactly
+matches the tested local source. PR #9 and #11 are closed as consolidated;
+their branches remain intact. Later changes to this checkpoint are ledger-only.
+The live merge and current-head CI status are maintained on PR #8. No new feature scope,
 public schema, diagnostic threshold or hardware qualification was introduced.
 
 Acceptance: reproduce material defects, repair them, obtain independent review,
@@ -26,12 +31,13 @@ requirements.
 | TASK-046 | Raw-channel quality gates, zero eligibility for insufficient averages, 1800-second input bound and actual loaded-duration bounds | coordinator; wiki/fresh integration reviewers | Integrated locally; 31 alignment/sync tests pass |
 | TASK-047 | Case-scoped queued GUI callbacks, explicit global callbacks, busy cleanup, recoverable window close failures and cleared case-specific rendered evidence | wiki/GUI worker; coordinator review | Integrated locally; 29 GUI tests pass |
 | TASK-048 | Pillow 12.3.0 → 13.0.0; runtime lock regenerated from installed metadata | coordinator; official release-note compatibility check | Audit reports no known lock advisories; report/GUI tests pass |
-| TASK-049 | Offline documentation tree and local brand assets in bundles; documentation included in source fingerprint | coordinator; independent wiki-worker review | Integrated locally; four release-metadata tests pass |
-| TASK-050 | Developer wiki consolidation, correct GitHub-wiki routing, authenticated serialized publication without force pushing | wiki worker; coordinator review | PR #9 updated; source included in integration candidate; live publication pending |
+| TASK-049 | Offline documentation tree and local brand assets in bundles; documentation included in source fingerprint | coordinator; independent wiki-worker review | Integrated; four release-metadata tests and local frozen build/smoke pass |
+| TASK-050 | Developer wiki consolidation, correct GitHub-wiki routing, authenticated serialized publication without force pushing | wiki worker; coordinator review | Source published in PR #8; redundant PR #9/#11 closed; actual wiki publication is a post-merge gate |
 
 Workers used isolated worktrees. The coordinator owns source integration, shared
 specification edits, dependency changes and PR mutations. No worker branch was
-force-pushed or deleted. Detailed findings are in
+force-pushed or deleted. All assigned worker patches are complete and integrated;
+no worker owns outstanding source edits. Detailed findings are in
 [the specification audit](specs/24-specification-audit.md).
 
 ## Verification in this execution
@@ -63,6 +69,18 @@ force-pushed or deleted. Detailed findings are in
   wiki pages. Actual GitHub wiki publication has not yet run successfully.
 - Eight focused checks confirmed useful original PR #8 behavior and test intents
   remain present in the stronger implementation.
+- **Local frozen Linux build and all smoke checks passed** on clean local commit
+  `5c8ac0e` (same tree as published application commit `f57a0a0`). Checks covered
+  version, numerical self-test, simulated investigation/HTML report, simulator and
+  native PortAudio listing (zero physical devices), and all 11 GUI screens.
+  Build id: `5c8ac0ef00d6-20261203T035102Z`; source SHA-256:
+  `cbcb19e6b49fc0fbfc1bcb305d99f05f498d830dec50ed2c0adb6ff67507be90`.
+  Archive: 176.6 MB; SHA-256:
+  `d3e60a24bbcdbd549985924375e0fe8426a4c2cab4f2c1df571cb56f83b19eff`.
+  The build host uses glibc 2.41. This does not replace Ubuntu 22.04 portability,
+  Windows execution or clean desktop VM qualification.
+- Final restored-environment audit covered all 32 pinned runtime dependencies and
+  reported **zero known advisories**. `pip check` also passed.
 
 Commands for a prepared environment:
 
@@ -81,20 +99,24 @@ git diff --check
 
 | Branch / PR | Preserved content and disposition |
 |---|---|
-| PR #8, original `f57a584bbf06d864c84b57b90b43f75caba0c61c` | 1800-second alignment cap retained; old cancellation replaced by tested quiescence; all five original regression intents recovered or strengthened. Reused for the combined integration candidate. |
-| PR #9, original `ae58e15a5b4bb425f5b9a37edc407951aa6084ed` | Developer pages/navigation and corrected workflow published as ancestry-preserving commit `1159e8f248ebd715492f44db7080600db2525590`. Its content is incorporated into PR #8's local candidate. |
-| PR #11, `e6eecf4de90d11944c356a6f659e4581ac148580` | Its six sidebar links are present in PR #9; its historical verification report is preserved below. Close as superseded only after the combined source is safely published/integrated; keep the branch until disposition is confirmed. |
+| PR #8, original `f57a584bbf06d864c84b57b90b43f75caba0c61c` | 1800-second alignment cap retained; old cancellation replaced by tested quiescence; all five original regression intents recovered or strengthened. Published as combined application commit `f57a0a0`; latest CI/merge state is on PR #8. |
+| PR #9, original `ae58e15a5b4bb425f5b9a37edc407951aa6084ed` | Developer pages/navigation and corrected workflow published as ancestry-preserving commit `1159e8f248ebd715492f44db7080600db2525590`. Its exact head is a parent of the published PR #8 candidate; PR #9 is closed as consolidated. |
+| PR #11, `e6eecf4de90d11944c356a6f659e4581ac148580` | Its six sidebar links are present in PR #9; its historical verification report is preserved below. Its exact head is also a parent of the published candidate; PR #11 is closed as consolidated and its branch retained. |
 | `claude/code-audit`, `79afee3` | Tree matches squash-merge `9cbec5a` (PR #12); no unique implementation to recover. |
 | `claude/multidevice-updater`, `e88b2e0` | Tree matches squash-merge `6d52f5a` (PR #10). Verification library exists; production updater integration is not complete or enabled. |
 | `claude/spec-prompt-and-handoff`, `d4c3eb4` | Tree matches squash-merge `02eba89` (PR #2). |
 | `claude/sonicclue-v0.1.0`, `e1cb81a`; `codex/portable-release-and-capture-fixes`, `1677bfb` | Ancestors of starting main; useful work already integrated. |
 | `claude/access-test-base` / `claude/access-test-head` | Only the identical three-line throwaway API-access document; PR #1 explicitly marked it as an access test. Retained without deletion. |
 
-At the last remote check, main still equals the starting revision. PR #9 CI run
-[47024021466](https://github.com/djshellshoxxx/SoniClue/actions/runs/47024021466)
-has passed Linux and Windows tests and the Windows standalone build; the
-Linux standalone build is queued. Pending builds are not passes. The combined PR #8 candidate must pass its own current-head
-checks before merge; no branch protection or CI gate may be bypassed.
+At publication, main was still the starting revision; no merge had bypassed the
+required checks. The first candidate's PR/push CI runs were 47031270172/47031263012;
+later ledger-only commits may supersede those runs. Always use the **current PR
+head**, its current checks and its expected SHA for a merge. The live integration
+record is [PR #8](https://github.com/djshellshoxxx/SoniClue/pull/8); pending,
+cancelled or superseded checks are not successful current-head verification.
+PR #9's earlier run 47024021466 had passed Linux/Windows tests and the Windows
+standalone build when its work was consolidated; those results do not replace
+PR #8's final-head gates.
 
 ## Historical evidence retained during consolidation
 
@@ -136,5 +158,8 @@ verification results:
 - TASK-034 is a tested signature-verification library only. There is no automatic
   download/install workflow; DEC-018 and production-signing prerequisites remain.
 
-No release tag, deployment or hardware-qualified claim was made. Next-worker
+No release tag, deployment or hardware-qualified claim was made. After source
+merge, verify the integrated main revision and inspect the actual wiki-sync run;
+its expected absent/uninitialized-wiki outcome must be distinguished from a
+successful publication. Next-worker
 instructions are maintained in [CONTINUATION.md](CONTINUATION.md).
