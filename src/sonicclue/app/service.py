@@ -158,7 +158,7 @@ class CaptureHandle:
             self._mark_finalized()
             return None
         if oc.frames == 0:
-            shutil.rmtree(cdir, ignore_errors=True)
+            rmtree_force(cdir)
             self._mark_finalized()
             raise StorageError(f"capture produced no data: {oc.error or 'unknown error'}", code="SC_CAPTURE_EMPTY")
         flags = list(oc.flags)
@@ -566,7 +566,7 @@ class SonicClueApp:
         try:
             return self._finish_audio_import(store, cid, w, path, info, chans, context)
         except BaseException:
-            shutil.rmtree(store.capture_dir(cid), ignore_errors=True)
+            rmtree_force(store.capture_dir(cid))
             raise
 
     def _finish_audio_import(self, store, cid, w, path, info, chans, context) -> CaptureManifest:
@@ -601,7 +601,7 @@ class SonicClueApp:
         try:
             return self._finish_bridge_import(store, cid, w, asm, chans, context)
         except BaseException:
-            shutil.rmtree(store.capture_dir(cid), ignore_errors=True)
+            rmtree_force(store.capture_dir(cid))
             raise
 
     def _finish_bridge_import(self, store, cid, w, asm, chans, context) -> CaptureManifest:
