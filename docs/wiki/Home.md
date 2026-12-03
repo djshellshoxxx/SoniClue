@@ -1,5 +1,9 @@
 # SonicClue Wiki
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 SonicClue is a local-first application for investigating unwanted sound and vibration. It helps users test competing explanations, keep measurements comparable, and document what the evidence does and does not support.
 
 This guide supplements the repository’s [README](../../README.md), [User Guide](../USER_GUIDE.md), [Release Notes](../RELEASE_NOTES.md), and [specification index](../specs/README.md). The specifications and source code remain authoritative when implementation details change.

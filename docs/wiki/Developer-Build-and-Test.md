@@ -1,85 +1,91 @@
 # Developer Build and Test
 
-## Toolchain
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
 
-- Python 3.11 or newer (CI uses 3.11)
-- Linux: system libraries for PortAudio, libsndfile and the Qt offscreen or EGL stack. CI installs them with `apt-get` (`libportaudio2`, `libsndfile1`, `libegl1`, `libgl1`, `libxkbcommon-x11-0`, `libxcb-*`)
-- Windows: standard Python install. PortAudio and libsndfile come with the wheels
-- Locked dependencies in `requirements.lock`. Ranges in `pyproject.toml`
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
 
-## Setup
+## Toolchain and setup
 
+Use Python 3.11 or newer; CI and release dependency pins are verified on Python 3.11. Create a virtual environment, activate it with the command for your shell, then install the checked-in runtime pins and development extras:
+
+```sh
+python -m venv .venv
+# POSIX: . .venv/bin/activate
+# PowerShell: .venv/Scripts/Activate.ps1
+python -m pip install -r requirements.lock
+python -m pip install -e ".[gui,dev]"
+python -m pip check
 ```
-pip install -e .[gui,dev]
-```
 
-`gui` adds PySide6 and pyqtgraph. `dev` adds pytest, hypothesis, jsonschema and pyinstaller.
+`gui` adds PySide6 and pyqtgraph. `dev` adds pytest, hypothesis, jsonschema and PyInstaller. Linux also needs PortAudio, libsndfile and Qt system libraries. Use the Linux install step in the [CI workflow](../../.github/workflows/ci.yml) as the current package list; Windows audio libraries come with their Python wheels.
 
 ## Run
 
+```sh
+sonicclue                 # desktop GUI
+sonicclue-cli --help      # CLI
+python -m sonicclue --help # the same CLI entry point
+sonicclue-cli demo        # full SIMULATED investigation and report
 ```
-sonicclue            # GUI (gui-scripts entry point)
-sonicclue-cli --help
-sonicclue-cli demo   # full SIMULATED investigation, writes a report
-python -m sonicclue  # same package, as a module
-```
 
-`SONICCLUE_WORKSPACE` changes where cases are stored (default `Documents/SonicClue`).
+`SONICCLUE_WORKSPACE` overrides the default `Documents/SonicClue` case directory.
 
-## Checks
+## Verification
 
-Run these before a PR. They match CI.
+Run from the repository root:
 
-```
-python tools/gen_schemas.py --check          # schemas match the models
+```sh
+python tools/gen_schemas.py --check
 python docs/specs/contracts/validate_examples.py
-python tools/gen_test_vectors.py --check     # DSP test vectors reproduce
+python tools/gen_test_vectors.py --check
 python tools/check_prompt_embedding.py
-QT_QPA_PLATFORM=offscreen pytest             # full suite
 ```
 
-To refresh generated files after changing a model:
+For the full test suite on a headless Linux machine:
 
-```
-python tools/gen_schemas.py
-python tools/gen_test_vectors.py
-```
-
-Optional benchmark:
-
-```
-python tools/benchmark.py --out docs/specs/research/benchmark-<host>.json
+```sh
+QT_QPA_PLATFORM=offscreen python -m pytest -p no:cacheprovider -q
 ```
 
-## Tests
+In PowerShell, set the environment variable before running pytest:
 
-The pytest suite (about 114 test functions) covers numerical invariants, adversarial diagnostics, storage, acquisition, analysis, workflows, calibration and sync, the contracts and architecture rules, and the GUI. The architecture test fails if a layer imports something it should not. `tests/test_contracts_architecture.py` also checks that only `gui` imports Qt.
-
-## Packaging
-
-```
-python packaging/build.py              # standalone bundle for this OS
-python packaging/build.py --skip-smoke # skip the clean-environment smoke test
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+python -m pytest -p no:cacheprovider -q
 ```
 
-The build writes the version ID, runs PyInstaller in onedir mode, adds the docs, notices and SBOM, and writes `BUILD_INFO`. It then runs a smoke test in a clean environment. `packaging/sonicclue.spec` is the PyInstaller spec, and `entry_cli.py` and `entry_gui.py` are the bundle entry points.
+The suite covers numerical invariants, adversarial diagnoses, storage and archive integrity, acquisition, analysis, calibration, synchronization, app/CLI workflows, GUI behavior, and architectural imports. Record the actual result and commit when reporting a test run; a static test count is not evidence for a newer revision. Physical qualification remains separate.
 
-## CI (`.github/workflows/ci.yml`)
+After intentionally changing models or numerical fixtures, regenerate the corresponding files with `python tools/gen_schemas.py` or `python tools/gen_test_vectors.py`, then review the generated diff. For performance measurements:
 
-- Triggers: push to `main`, pushes to `claude/**` branches, version tags `v*`, pull requests, manual dispatch
-- Matrix: `ubuntu-22.04` and `windows-latest`, Python 3.11, `QT_QPA_PLATFORM=offscreen`
-- Steps: install, contracts and test vectors, the test suite, a dependency audit on Linux (`pip-audit`, informational), then `packaging/build.py`
-- The bundle is uploaded as an artifact per OS
+```sh
+python tools/benchmark.py --out docs/specs/research/benchmark-local.json
+```
 
-## Release
+A cloud or development machine benchmark does not qualify the owner-designated reference machine.
 
-1. Update the version in `pyproject.toml` and `__version__` in `src/sonicclue/__init__.py`.
-2. Update `docs/RELEASE_NOTES.md`.
-3. Tag `v<version>`. CI builds the bundles.
-4. Check the compatibility matrix in `docs/specs/matrices/`. Do not claim hardware qualification unless the qualification run was done.
+## Packaging and CI
 
-## Troubleshooting builds
+```sh
+python packaging/build.py
+```
 
-- Qt errors in headless runs: set `QT_QPA_PLATFORM=offscreen`.
-- `sounddevice` cannot find PortAudio on Linux: install `libportaudio2`.
-- Schema check fails: a model changed. Run `python tools/gen_schemas.py` and commit the output.
+The build writes a temporary build ID, creates a PyInstaller directory bundle, adds documentation/notices/SBOM and `BUILD_INFO.json`, runs frozen CLI and offscreen GUI smoke checks with isolated settings, then writes the archive and checksums. `--skip-smoke` is a debugging option; it does not establish a verified build.
+
+CI tests and builds on Ubuntu 22.04 and Windows with Python 3.11. Linux bundles also run with networking disabled in minimal Ubuntu 22.04 and Fedora 40 containers. The dependency audit is informational. These checks do not replace desktop, screen-reader, or physical-device qualification. See [delivery status](../DELIVERY_STATUS.md) for the recorded evidence and limitations.
+
+An existing Linux bundle can be staged as an AppImage with `packaging/build_appimage.py`; its [delivery instructions](../DELIVERY_STATUS.md) specify the verified tool and extraction-mode check. Normal FUSE mounting still needs its own qualification.
+
+A release maintainer updates the version and release notes, checks the outstanding licence/signing/qualification decisions, and tags the approved revision as `v<version>`. The release workflow creates a **draft** with the built bundles and checksums.
+
+## Wiki publication
+
+Edit these Markdown sources alongside the code. [Wiki sync](../../.github/workflows/wiki-sync.yml) publishes current `main`, converts page links to wiki routes, pins links outside this directory to the source commit, and copies the repository's local brand assets. It preserves independently authored wiki pages and rejects failed pushes instead of overwriting remote history.
+
+GitHub requires the first wiki page to be created before its wiki Git repository is available. A disabled or uninitialized wiki is reported explicitly; authentication, network, page-preparation, and push failures fail the workflow. The job uses the same repository's `GITHUB_TOKEN` and needs no additional credential. Check the actual Wiki sync run before claiming publication succeeded.
+
+## Troubleshooting
+
+- Headless Qt errors: set `QT_QPA_PLATFORM=offscreen` and install the system libraries listed in CI.
+- Missing PortAudio on Linux: install `libportaudio2` before using the source checkout.
+- Stale schemas: regenerate from the changed model and review the result; do not edit generated schemas manually.

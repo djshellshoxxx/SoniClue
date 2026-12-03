@@ -2,44 +2,136 @@ name: Wiki sync
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
       - "docs/wiki/**"
+      - "cdl-mark.svg"
+      - "cdl-brand.css"
+      - ".github/workflows/wiki-sync.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: wiki-sync-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout repo
+      - name: Checkout current main
         uses: actions/checkout@v4
+        with:
+          # A queued older event must not publish stale pages over a newer run.
+          ref: main
+          persist-credentials: false
 
-      - name: Clone wiki repo
-        id: wiki
+      - name: Prepare wiki pages and local assets
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIKI_STAGE: ${{ runner.temp }}/wiki-pages
+        shell: bash
         run: |
-          if git clone "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.wiki.git" "$RUNNER_TEMP/wiki"; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Wiki repo for ${{ github.repository }} does not exist yet. Open the repo's Wiki tab and save one page to create it, then re-run this workflow."
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import os
+          import re
+          import shutil
+          import subprocess
+          from pathlib import Path
+          from urllib.parse import quote, unquote, urlsplit
+
+          root = Path.cwd().resolve()
+          source_root = root / "docs/wiki"
+          destination = Path(os.environ["WIKI_STAGE"])
+          revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          repository = os.environ["GITHUB_REPOSITORY"]
+          assets = {root / name for name in ("cdl-mark.svg", "cdl-brand.css")}
+          shutil.copytree(source_root, destination, dirs_exist_ok=True)
+          for asset in assets:
+              shutil.copy2(asset, destination / asset.name)
+
+          def publish_target(target, source):
+              parts = urlsplit(target)
+              if parts.scheme or parts.netloc or not parts.path:
+                  return target
+              path = (source.parent / unquote(parts.path)).resolve()
+              if not path.is_relative_to(root) or not path.exists():
+                  raise ValueError(f"Invalid local link in {source.name}: {target}")
+              if path in assets:
+                  # Serve the asset copied into this same wiki repository.
+                  published = f"https://raw.githubusercontent.com/wiki/{repository}/{path.name}"
+              elif path.is_relative_to(source_root):
+                  relative = path.relative_to(source_root)
+                  # GitHub wiki routes are page names, without the .md suffix.
+                  if relative.suffix == ".md":
+                      relative = relative.with_suffix("")
+                  published = f"https://github.com/{repository}/wiki/{quote(relative.as_posix(), safe='/')}"
+              else:
+                  relative = quote(path.relative_to(root).as_posix(), safe="/")
+                  published = f"https://github.com/{repository}/blob/{revision}/{relative}"
+              return published + ("?" + parts.query if parts.query else "") + ("#" + parts.fragment if parts.fragment else "")
+
+          for source in source_root.rglob("*.md"):
+              page = source.read_text(encoding="utf-8")
+              page = re.sub(r"\]\(([^)\s]+)\)", lambda match: "](" + publish_target(match[1], source) + ")", page)
+              page = re.sub(r'(?<=src=")[^"]+(?=")', lambda match: publish_target(match[0], source), page)
+              (destination / source.relative_to(source_root)).write_text(page, encoding="utf-8")
+          PY
+
+      - name: Publish to an initialized wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
+        shell: bash
+        run: |
+          # This request also verifies authentication. API/auth/network failures
+          # must fail the job instead of being reported as an absent wiki.
+          wiki_enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_wiki')
+          if [[ "$wiki_enabled" == "false" ]]; then
+            echo "::notice::Wiki feature is disabled. Documentation remains in docs/wiki."
+            exit 0
+          elif [[ "$wiki_enabled" != "true" ]]; then
+            echo "::error::GitHub returned an unexpected wiki configuration."
+            exit 1
           fi
 
-      - name: Sync pages and push if changed
-        if: steps.wiki.outputs.exists == 'true'
-        run: |
-          rsync -a --exclude '.git' docs/wiki/ "$RUNNER_TEMP/wiki/"
-          cd "$RUNNER_TEMP/wiki"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
+          wiki_dir="$RUNNER_TEMP/wiki"
+          clone_log=$(mktemp "$RUNNER_TEMP/wiki-clone.XXXXXX")
+          export GIT_ASKPASS="$RUNNER_TEMP/wiki-askpass.sh"
+          trap 'rm -f "$GIT_ASKPASS" "$clone_log"' EXIT
+          # Keep the token out of the remote URL and stored Git configuration.
+          cat > "$GIT_ASKPASS" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' x-access-token ;;
+            *Password*) printf '%s\n' "$GH_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$GIT_ASKPASS"
+
+          if ! git -c credential.helper= clone --depth 1 "https://github.com/$GITHUB_REPOSITORY.wiki.git" "$wiki_dir" > "$clone_log" 2>&1; then
+            if [[ "$(cat "$clone_log")" == *"remote: Repository not found."* ]]; then
+              echo "::notice::GitHub reports no wiki repository. Create the first page in the Wiki tab, then rerun Wiki sync."
+              exit 0
+            fi
+            cat "$clone_log" >&2
+            echo "::error::Wiki clone failed; check authentication, network access and the GitHub service."
+            exit 1
+          fi
+
+          # Keep any independently authored wiki pages; never force-push.
+          cp -a "$RUNNER_TEMP/wiki-pages/." "$wiki_dir/"
+          git -C "$wiki_dir" config user.name "github-actions[bot]"
+          git -C "$wiki_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$wiki_dir" add -A
+          if git -C "$wiki_dir" diff --cached --quiet; then
             echo "::notice::Wiki already up to date."
           else
-            git commit -m "Sync docs/wiki from ${GITHUB_SHA::7}"
-            git push origin HEAD
+            source_sha=$(git rev-parse --short=12 HEAD)
+            git -C "$wiki_dir" commit -m "Sync docs/wiki from $source_sha"
+            git -C "$wiki_dir" -c credential.helper= push origin HEAD
           fi

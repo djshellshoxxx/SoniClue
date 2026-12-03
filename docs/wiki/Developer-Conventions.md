@@ -1,5 +1,9 @@
 # Developer Conventions
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 ## Style
 
 - Python 3.11+, `src` layout. Type hints on public functions. Pydantic models for every document that is saved or exchanged.
@@ -9,14 +13,13 @@
 
 ## Layering rules
 
-Enforced by `tests/test_contracts_architecture.py`:
+The import restrictions in `tests/test_contracts_architecture.py` enforce the reusable core and Qt boundaries:
 
 - `domain` and `dsp` do not import GUI, device, storage or orchestration code.
 - `dsp` and `domain` do not import Qt, sounddevice, soundfile or the database.
 - Only `gui` imports PySide6 or pyqtgraph.
-- The GUI and CLI call `SonicClueApp` (`app/service.py`). They do not call `storage` or `acquisition` directly.
 
-Breaking one of these fails the suite. Fix the import, do not add an exception.
+Route GUI/CLI case workflows through `SonicClueApp` (`app/service.py`) so lifecycle and persistence rules remain centralized. This is an architectural convention; the import test does not enforce every possible GUI/CLI dependency. Fix violations of the tested boundaries instead of adding exceptions.
 
 ## Data and contracts
 
@@ -46,13 +49,17 @@ Breaking one of these fails the suite. Fix the import, do not add an exception.
 
 ## How to add a feature
 
-1. Decide the layer using [[Developer-Code-Map]]. Keep the DSP free of I/O.
+1. Decide the layer using [Developer Code Map](Developer-Code-Map.md). Keep the DSP free of I/O.
 2. Add or change the contract in `domain/model.py` and regenerate schemas.
 3. Put the maths in `dsp/` with a numeric test in `tests/test_dsp_numerics.py`.
 4. Wire it through `app/service.py`. Add a CLI subcommand in `cli/main.py` if it is a user action.
 5. Add a GUI screen or control under `gui/` only if it is needed.
-6. Add a workflow or contract test. Run the full checks in [[Developer-Build-and-Test]].
+6. Add a workflow or contract test. Run the full checks in [Developer Build and Test](Developer-Build-and-Test.md).
 7. Update `docs/USER_GUIDE.md` and the wiki pages.
+
+## Branding and documentation
+
+Follow the [Circuit Drift Labs guide](../../CDL_BRANDING.md). User-facing pages retain the local official mark and a visible, keyboard-accessible CDL homepage link. Keep assets local and preserve meaningful light/high-contrast modes, licensing and product status. Wiki sources use ordinary relative Markdown links; the publication workflow converts them for GitHub wiki routing.
 
 ## Known limitations
 
