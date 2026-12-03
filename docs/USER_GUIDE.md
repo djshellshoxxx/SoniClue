@@ -39,6 +39,19 @@ The Live screen can play sine, sweep and noise signals. Nothing plays until you 
 
 Use **Before/after → Align (multi-device)** to estimate the clock mapping between existing captures. For a coordinated live session, use `sonicclue-cli capture-multi` with one `--device` option per input device; the CLI saves each capture and estimates mappings against the first device. Provide a shared acoustic or electrical reference to each device's selected alignment channel. Independent device clocks are never treated as synchronized automatically, and ambiguous or low-quality alignments are reported as unavailable.
 
+Alignment examines at most the first 30 minutes, or your shorter analysis limit.
+Its clock mapping applies only to the span actually examined. Recordings with
+dropouts, overflow, clipping, invalid samples or active automatic gain control
+cannot authorize synchronized analysis. A clean shared reference also needs
+enough overlapping data for at least eight independent averages; otherwise use
+independent spectral comparisons or record a longer reference.
+
+Finish or cancel and save/discard pending recordings before changing cases. If a
+save or shutdown cannot finish safely, SonicClue keeps the current case and window
+open and shows an error. Resolve the reported problem and retry closing; the
+application does not switch to another investigation while capture data is still
+being finalized.
+
 ## 7 Hardware qualification
 
 **Settings & qualification → Run loopback qualification**: connect an output to an input of the same interface with a cable, turn monitors off, and run. A pass marks that device QUALIFIED for your OS. Every other device is UNQUALIFIED: it may work, but its accuracy is unverified.

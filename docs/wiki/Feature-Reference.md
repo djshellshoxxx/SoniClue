@@ -1,5 +1,9 @@
 # Feature Reference
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 This page summarizes features documented for SonicClue 0.1.0. See [Release Notes](../RELEASE_NOTES.md) and the [specification package](../specs/README.md) for detailed contracts, requirements, and current validation status.
 
 ## Guided investigation

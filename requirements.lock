@@ -10,7 +10,7 @@ kiwisolver==1.5.1
 matplotlib==3.11.1
 numpy==2.4.6
 packaging==26.3
-pillow==12.3.0
+pillow==13.0.0
 pycparser==3.0
 pydantic==2.14.1
 pydantic_core==2.50.1

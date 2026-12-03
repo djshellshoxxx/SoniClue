@@ -30,6 +30,21 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from gen_notices import runtime_versions
 
+ROOT_DOCUMENTS = ("README.md", "LICENSE-NOTICE.md", "CDL_BRANDING.md", "cdl-mark.svg", "cdl-brand.css")
+
+
+def copy_documentation(root: Path, destination: Path) -> None:
+    """Ship offline documentation with the relative paths used by the README.
+
+    Retain the two top-level guide aliases used by existing release consumers.
+    Branding assets stay local; viewing documentation needs no remote assets.
+    """
+    for name in ROOT_DOCUMENTS:
+        shutil.copy2(root / name, destination / name)
+    shutil.copytree(root / "docs", destination / "docs", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for name in ("USER_GUIDE.md", "RELEASE_NOTES.md"):
+        shutil.copy2(root / "docs" / name, destination / name)
+
 
 def sh(cmd, **kw):
     print("+", " ".join(map(str, cmd)), flush=True)
@@ -52,12 +67,11 @@ def source_metadata(root: Path) -> dict:
     development workspaces are outside the input directories.
     """
     inputs = []
-    for directory in ("src", "packaging", "tools"):
+    for directory in ("src", "packaging", "tools", "docs"):
         inputs.extend(p for p in (root / directory).rglob("*") if p.is_file()
                       and "__pycache__" not in p.parts and p.suffix != ".pyc"
                       and p.relative_to(root).as_posix() != "src/sonicclue/_build.py")
-    for name in ("pyproject.toml", "requirements.lock", "README.md", "LICENSE-NOTICE.md",
-                 "docs/USER_GUIDE.md", "docs/RELEASE_NOTES.md"):
+    for name in ("pyproject.toml", "requirements.lock", *ROOT_DOCUMENTS):
         if (root / name).is_file():
             inputs.append(root / name)
     digest = hashlib.sha256()
@@ -98,9 +112,7 @@ def main() -> int:
     if out.exists():
         shutil.rmtree(out)
     (dist / "SonicClue").rename(out)
-    for f in ("README.md", "LICENSE-NOTICE.md", "docs/USER_GUIDE.md", "docs/RELEASE_NOTES.md"):
-        if (ROOT / f).exists():
-            shutil.copy2(ROOT / f, out / Path(f).name)
+    copy_documentation(ROOT, out)
     sh([sys.executable, str(ROOT / "tools/gen_notices.py"), str(out)])
     lock = ROOT / "requirements.lock"
     info = {"product": "SonicClue", "version": __version__, "build_id": build_id, "git": sha, "os": platform.platform(),

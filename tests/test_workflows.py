@@ -333,3 +333,63 @@ def test_cli_history_and_info(tmp_path, capsys):
     assert "case.create" in capsys.readouterr().out
     assert main(["--workspace", ws, "--json", "info"]) == 0
     assert '"sonicclue"' in capsys.readouterr().out
+
+
+# Recovered from PR #8; lifecycle coverage now lives in the dedicated regression suite.
+def test_redaction_covers_device_names_and_evidence_text(demo_ws, tmp_path):
+    from sonicclue.app.service import SonicClueApp
+
+    ws, cid = demo_ws
+    app = SonicClueApp(ws)
+    try:
+        app.open_case(cid)
+        plain = app.export_report("html", tmp_path / "plain.html").read_text()
+        redacted = app.export_report("html", tmp_path / "redacted.html", redact=("names",)).read_text()
+        device = app.captures()[0].device.name
+        assert device in plain and device not in redacted
+        evidence = app.latest_diagnosis().evidence[0].summary
+        assert evidence in plain.replace("&amp;", "&") or evidence[:20] in plain
+        assert evidence[:30] not in redacted
+    finally:
+        app.shutdown()
+
+
+def test_compare_refuses_missing_spectra():
+    from conftest import analyzed_item
+    from sonicclue.compare.compare import compare
+    from sonicclue.domain.errors import AnalysisError
+
+    rng = np.random.default_rng(1)
+    a = analyzed_item(0.01 * rng.standard_normal(48000 * 20).astype(np.float32), cid="cap-aaaaaa")
+    b = analyzed_item(0.01 * rng.standard_normal(48000 * 20).astype(np.float32), cid="cap-bbbbbb")
+    a.arrays.clear()
+    with pytest.raises(AnalysisError, match="no stored spectra"):
+        compare("case-test01", [a], [b], "mic")
+
+
+def test_failed_import_leaves_no_capture_dir(app, tmp_path, monkeypatch):
+    import soundfile as sf
+    from sonicclue.acquisition import importer
+
+    app.create_case("Failed import")
+    audio = tmp_path / "valid.wav"
+    sf.write(audio, np.zeros(8000, np.float32), 8000)
+    before = set((app._s().path / "captures").iterdir())
+
+    def fail_after_writer_created(*args):
+        assert set((app._s().path / "captures").iterdir()) != before
+        raise RuntimeError("import interrupted")
+
+    monkeypatch.setattr(importer, "import_audio", fail_after_writer_created)
+    with pytest.raises(RuntimeError, match="import interrupted"):
+        app.import_audio(audio)
+    assert set((app._s().path / "captures").iterdir()) == before
+    assert app.captures() == []
+
+
+def test_output_finishes_disarmed_without_error():
+    output = OutputController(SimulatedBackend())
+    output.arm(0, 48000, confirmed=True)
+    output.play(StimulusRecord(kind="sine", level_dbfs=-30, params={"freq": 440}), 0.2)
+    assert output.wait(5)
+    assert output.state.value == "disarmed" and output.last_error is None

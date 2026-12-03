@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import subprocess
 from importlib import metadata
 from pathlib import Path
@@ -51,3 +52,26 @@ def test_runtime_notices_include_update_crypto_and_record_installed_versions(tmp
     assert "| cryptography |" in (tmp_path / "THIRD_PARTY_NOTICES.md").read_text()
     assert notices.runtime_versions()["cryptography"] == components["cryptography"]
     assert notices.runtime_versions()["numpy"] == metadata.version("numpy")
+
+
+def test_release_documentation_keeps_readme_links_and_local_brand_assets(tmp_path):
+    build = load_script("packaging/build.py")
+    build.copy_documentation(ROOT, tmp_path)
+    for name in ("cdl-mark.svg", "cdl-brand.css", "CDL_BRANDING.md"):
+        assert (tmp_path / name).read_bytes() == (ROOT / name).read_bytes()
+    readme = (tmp_path / "README.md").read_text()
+    for target in re.findall(r"\]\(([^)]+)\)", readme):
+        if "://" not in target and not target.startswith("#"):
+            assert (tmp_path / target.split("#", 1)[0]).is_file(), target
+    assert (tmp_path / "docs/USER_GUIDE.md").read_bytes() == (tmp_path / "USER_GUIDE.md").read_bytes()
+    assert (tmp_path / "docs/RELEASE_NOTES.md").read_bytes() == (tmp_path / "RELEASE_NOTES.md").read_bytes()
+
+
+def test_source_identity_includes_shipped_documentation_and_branding(tmp_path):
+    build = load_script("packaging/build.py")
+    for name in ("cdl-mark.svg", "cdl-brand.css", "CDL_BRANDING.md", "docs/wiki/Home.md"):
+        before = build.source_metadata(tmp_path)["source_sha256"]
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("bundled content")
+        assert build.source_metadata(tmp_path)["source_sha256"] != before

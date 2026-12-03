@@ -1,52 +1,104 @@
-# SonicClue: Continuation Record
+# SonicClue continuation handoff
 
-Latest source verification and fixes: [Delivery coordination](DELIVERY_STATUS.md).
+Updated 2026-12-02 (Pacific). Read [Delivery coordination](DELIVERY_STATUS.md)
+for evidence and [the canonical backlog](specs/matrices/backlog.csv) for product
+status. Do not replace that backlog with another task list.
 
-Historical continuation record last updated: 2026-10-22.
+## Resume from the published integration
 
-## Current state
+Repository: `djshellshoxxx/SoniClue`. Starting main was
+`110eec6753400c214b26787f5a7ae51e80b757eb`. Work is published in existing
+[PR #8](https://github.com/djshellshoxxx/SoniClue/pull/8), branch
+`claude/relaxed-pasteur-x7uju6`; no replacement PR is needed. Application commit
+`f57a0a0d1b9cdcf9bb7004faca7cd951d70d2da8` exactly matches verified source tree
+`64b6269dc0f870eddb3f757135e5b4b64d2a77db`; subsequent checkpoint commits only
+update engineering records. Fetch the **current** main/PR head and inspect its
+checks before acting. If PR #8 has already merged, do not republish its fixes.
 
-* Repository: `djshellshoxxx/SoniClue`; base `main` at `6d52f5a` when this work began. PR #12 (`claude/code-audit`) was merged into `main` as `9cbec5a` on 2026-10-22.
-* Product: SonicClue 0.1.0, software-complete for the implemented scope and hardware-unqualified. This session adds app-service and CLI support for concurrent multi-device capture, resolves four independent DSP/diagnostics review findings, and reconciles user and specification documentation.
-* Multi-device capture is exposed through `SonicClueApp.start_multi_capture` and `sonicclue-cli capture-multi`. Each device remains in its own clock domain; mappings are estimated against the first capture from shared-reference channels. Physical qualification HQ-05 remains pending.
-* Analysis supports full-length captures up to `max_analysis_seconds` (default 14,400 s); spans over 600 s spool to disk.
-* PR #12 is merged. CI run #45 passed Linux and Windows tests plus Linux and Windows standalone bundle build/smoke-test jobs.
+The original heads of PRs #8, #9 and #11 are explicit parents of the published
+application commit. PR #9/#11 were closed as consolidated; no branches were
+deleted. All implementation workers are finished and have no outstanding edits.
 
-## Verification completed locally
+## Work already completed and independently reviewed
 
-* Full pytest suite: reached 100% with no failure/error markers.
-* Generated schemas: `python tools/gen_schemas.py --check` (94 contract files current).
-* Contract examples: `python docs/specs/contracts/validate_examples.py` (47/47).
-* Numerical vectors: `python tools/gen_test_vectors.py --check` (12/12).
-* Prompt embedding: `python tools/check_prompt_embedding.py` (422/422).
-* Focused tests: multi-device application persistence/alignment and startup rollback; adversarial A-B-A, invalid-quality and electrical-hum comparability cases; DSP measured-uncertainty floor; demo diagnosis and report workflow.
-* Python compilation, CLI `capture-multi` help/parser, and `git diff --check` passed. Linux and Windows standalone bundle builds and clean-environment smoke tests passed in CI run #45.
+- Job cancellation/submission barrier, safe case transitions, owned capture
+  handles, retryable finalization and bounded shutdown. Startup/stop races are
+  covered at input validation, input open, stream start and blocked output open.
+- Atomic capture document/audit commits; immutable capture metadata; confined
+  derived paths; read-only archive preflight; validated recovery journals;
+  malformed-orphan isolation and imported raw-file mode restoration.
+- Alignment validity gates reject invalid recordings and insufficient averages;
+  load at most 1800 seconds and bound validity to both actual loaded durations.
+- Queued GUI completions stay with their originating store; explicit global
+  jobs still deliver; failed window close remains visible and retryable.
+- Pillow 13.0.0 runtime security update; report/GUI tests, pip consistency check,
+  no-known-advisory lock audit and Windows/Python 3.11 binary resolution passed.
+- Bundle documentation preserves relative guide/wiki paths and local branding;
+  source fingerprints include shipped documentation.
+- Developer wiki source and safe publication workflow recovered from PR #9;
+  all useful original PR #8 code/test intents and PR #11 sidebar links preserved.
+  Historical author-reported verification is retained in DELIVERY_STATUS.
 
-## Completed software work in this session
+## Current verification and exact next steps
 
-* TASK-031: app-service multi-device capture startup, rollback, persistence, clock mapping, and `capture-multi` CLI.
-* TASK-042: independent review of specs 08 and 09; four findings and their corrections are recorded in `docs/specs/24-specification-audit.md`.
-* Corrected the source-evidence strength rule to count independent runs rather than evidence rows. Invalid measurement flags now surface as artifact evidence; electrical-hum chain tests verify capture quality and comparable recording conditions.
-* Documented the 0.25 dB uncertainty floor for measured repeated comparisons with zero observed variance.
+Baseline **231 tests** passed on Python 3.12.16. The complete integrated source
+now passes **333 tests in 94.23 seconds**, with no skips, under offscreen Qt and
+one BLAS/OMP/MKL thread. Maximum measured child RSS was 819576 KiB. The earlier
+combined attempt was externally SIGKILLed after 247 completed cases; the environment
+restarted and the pinned runtime was restored before the successful full rerun.
+Contracts: 94 files, examples: 47/47, numerical vectors: 12/12 and prompt checks: 422/422 passed.
 
-## Remaining external or manual work
+1. Inspect PR #8's latest head and both Linux/Windows test and standalone-build
+   gates. Do not use success from a superseded SHA. If checks fail, reproduce and
+   repair the failure on this existing branch, then review/retest. If checks are
+   still queued, preserve that pending status rather than treating it as a pass.
+2. When current-head required checks pass and review remains satisfied, merge
+   with the expected head SHA, verify integrated main and inspect wiki-sync.
+   Distinguish a genuinely published wiki from the workflow's documented skip
+   for a disabled or uninitialized wiki. The original #9/#11 heads are preserved;
+   there is no remaining branch-content recovery task.
+3. Preserve the completed GUI repair: all seven new widget regressions failed on
+   the old source, then passed after independent review; all 22 existing GUI cases
+   also pass. Case changes clear stale rendered/actionable evidence, while
+   same-case refresh retains legitimate current results. No GUI repair remains.
+4. Local frozen build/smoke also passed (clean `5c8ac0e`, tree identical to f57a0a0).
+   Build id and source/archive hashes are in DELIVERY_STATUS. The host used
+   glibc 2.41, so this does not substitute for CI's Ubuntu 22.04/Windows gates.
+5. Continue with newly demonstrated software defects or external qualifications
+   as resources become available. Avoid repeating completed audits or claiming
+   physical accuracy from synthetic data. Keep the existing backlog current.
 
-| Item | Status / exit criterion |
-|---|---|
-| TASK-015 AppImage | Open; build and test on Ubuntu 22.04 and Fedora 40 clean VMs (depends on TASK-020). |
-| TASK-020 clean-machine install | Open; offline install and HQ-09 on clean Windows 11 and Ubuntu VMs. |
-| TASK-021 reference-machine performance | Open; owner designates reference machine and benchmarks/HQ-03 meet spec 16. |
-| TASK-022..025 hardware qualification | Blocked on physical interfaces/sensors; run HQ-02/04/05/06. |
-| TASK-026 sensor bridge | Blocked on board selection and firmware. |
-| TASK-030 ASIO | Blocked on Steinberg licensing. |
-| TASK-032 code signing | Blocked on signing certificate; CI artifacts remain unsigned. |
-| TASK-033 project licence | Owner decision required; commit selected licence. |
-| TASK-040 real-world diagnostic validation | Open; collect held-out real investigations and report accuracy/abstention. |
-| TASK-041 ML diagnosis | Blocked on TASK-040 and owner decision. |
-| TASK-043 accessibility | Open; manual NVDA/Orca walkthrough. |
+Verification commands below apply to subsequent changes. The complete local
+333-test gate already passed; an initial SIGKILL interruption was separately
+recorded and followed by a successful full rerun. The restored runtime audit
+covers all 32 pins and reports no known advisories.
 
-The independent review covered specs 08 and 09; the broader product audit is still authored by the implementation session. Synthetic and simulated test results do not establish real-world diagnostic accuracy.
+```bash
+python -m pip install -r requirements.lock
+python -m pip install -e '.[gui,dev]' pip-audit
+QT_QPA_PLATFORM=offscreen PYTHONPATH=src PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:cacheprovider -ra
+python tools/gen_schemas.py --check
+python docs/specs/contracts/validate_examples.py
+python tools/gen_test_vectors.py --check
+python tools/check_prompt_embedding.py
+python -m pip check
+python -m pip_audit -r requirements.lock --no-deps --disable-pip --progress-spinner off
+git diff --check
+python packaging/build.py
+```
 
-## Next actions
+## Constraints and unavailable qualifications
 
-1. Continue the external/manual items above as their prerequisites become available; hardware, owner decisions, clean VMs, and real-world datasets are required for the remaining qualifications.
+Read AGENTS.md, the binding `docs/prompts/implementation-handoff.md` and relevant
+specifications before edits. Preserve CDL branding, immutable original evidence,
+local-first behavior and existing public contracts. No schema changes or new
+production feature scope were introduced. No ASIO, ML or automatic updater scope
+may be silently added. The updater is a verification library, not a completed
+installation workflow.
+
+No physical audio interface/sensor is qualified. Remaining gates include actual
+hardware and reference-machine tests, real-world diagnostic validation, clean
+Windows/Ubuntu desktop and AppImage/FUSE walkthroughs, NVDA/Orca accessibility,
+owner-selected licence, signing credentials, ASIO licensing and bridge hardware.
+Live merge/CI status is recorded on PR #8; this file preserves the publication
+checkpoint and continuation criteria. No release or deployment was performed.

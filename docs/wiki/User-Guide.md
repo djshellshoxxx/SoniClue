@@ -1,5 +1,9 @@
 # User Guide
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 ## Install and launch
 
 Use the Windows x64 or Linux x64 standalone bundle from the repository’s Releases page. The bundles are portable and are intended to run without administrator rights or an internet connection. Read the release notes and verify the downloaded file against the published SHA-256 checksum.

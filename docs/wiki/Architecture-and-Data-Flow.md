@@ -1,5 +1,9 @@
 # Architecture and Data Flow
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 The detailed module contracts and enforced rules are in [System Architecture](../specs/03-system-architecture.md) and [Module Contracts](../specs/04-module-contracts.md). This page is a high-level map for contributors.
 
 ## Layers

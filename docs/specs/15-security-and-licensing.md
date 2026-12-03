@@ -9,7 +9,7 @@
 
 ## 2 Storage permissions
 
-Workspace in the user's Documents folder (per-user; no administrator rights). Capture chunks are made read-only to prevent accidental modification; deletion of a whole case is an explicit, confirmed action.
+Workspace in the user's Documents folder (per-user; no administrator rights). Capture chunks and imported source originals are made read-only to prevent accidental modification, including after archive import; these file-mode bits are not a security boundary against the workspace owner. Deletion of a whole case is an explicit, confirmed action. Read-only case stores do not create missing directories or permit capture writers, analysis writes or recovery side effects.
 
 ## 3 Untrusted inputs
 
@@ -19,7 +19,8 @@ Workspace in the user's Documents folder (per-user; no administrator rights). Ca
 | Audio imports | suffix allow-list, 8 GiB cap, libsndfile parsing, channel/rate sanity; original copied verbatim and never executed |
 | Bridge dumps | 2 GiB cap; framing with length bound (4096), CRC, resync; malformed payloads counted, never trusted |
 | Calibration files | 20 000-line cap, numeric parsing, |dB| ≤ 60, ≥ 2 points |
-| Case database opened from disk | every document re-validated against its contract on load; SQL is parameterised; no `eval`/pickle (`np.load(allow_pickle=False)`) |
+| Case database opened from disk | every document re-validated against its contract on load; derived-array references are confined to the case's `derived/` directory; SQL is parameterised; no `eval`/pickle (`np.load(allow_pickle=False)`) |
+| Interrupted-capture journals | case/capture ownership and chunk contracts checked before opening referenced files; traversal and symlink references rejected; malformed orphan entries are recorded as recovery failures without preventing other captures from opening |
 | Settings JSON | validated (analysis config) before use |
 
 ## 4 Supply chain
@@ -30,7 +31,7 @@ Workspace in the user's Documents folder (per-user; no administrator rights). Ca
 * Dependency scanning: the CI workflow runs `pip-audit` against `requirements.lock` (informational; findings reviewed before release).
 * Build provenance: the bundle contains `BUILD_INFO.json` (version, build id = git SHA + UTC time, Python version, platform, lock-file hash). Release checksums: `SHA256SUMS.txt`.
 * Code signing: BLOCKED (no certificate; DEC-009). Unsigned Windows binaries trigger SmartScreen warnings, and the release notes say so.
-* Updates: there is no auto-update in 0.1 (DEC-018). A future updater must verify signatures before installing.
+* Updates: there is no auto-update or download/install workflow in 0.1 (DEC-018). The tested `app/updater.py` library verifies Ed25519-signed local manifests, exact file sets, versions and SHA-256 hashes; it never installs files. Production signing keys and any future installation integration remain separate gates.
 
 ## 5 Licensing
 

@@ -135,8 +135,14 @@ class GuiContext(QObject):
         return self.mode == "expert"
 
     # ---------------- jobs ----------------
-    def run(self, fn: Callable, on_done: Callable | None = None, on_error: Callable | None = None, label: str = "") -> None:
-        """Run ``fn(cancel)`` on a worker thread; deliver the result on the GUI thread."""
+    def run(self, fn: Callable, on_done: Callable | None = None, on_error: Callable | None = None, label: str = "",
+            *, case_bound: bool = True) -> None:
+        """Run on a worker; deliver on the GUI thread while the case stays open.
+
+        Global work, such as imports or self-tests, opts out with case_bound=False.
+        Store identity also distinguishes closing and reopening the same case.
+        """
+        callbacks = (on_done, on_error, label, self.app.store, case_bound)
         self.busy += 1
         if label:
             self.status.emit(label + " ...")
@@ -144,18 +150,26 @@ class GuiContext(QObject):
         def job(cancel):
             return fn(cancel)
 
-        fut, _tok = self.app.jobs.submit(job)
+        try:
+            fut, _tok = self.app.jobs.submit(job)
+        except Exception as exc:  # a draining/shut-down runner may refuse work
+            self._bridge.done.emit(callbacks, None, exc)
+            return
 
         def cb(f):
-            err = f.exception()
-            res = None if err else f.result()
-            self._bridge.done.emit((on_done, on_error, label), res, err)
+            try:
+                res, err = f.result(), None
+            except BaseException as exc:  # include cancelled futures and every stored worker failure
+                res, err = None, exc
+            self._bridge.done.emit(callbacks, res, err)
 
         fut.add_done_callback(cb)
 
     def _deliver(self, cbs, res, err) -> None:
-        on_done, on_error, label = cbs
+        on_done, on_error, label, store, case_bound = cbs
         self.busy = max(0, self.busy - 1)
+        if case_bound and store is not self.app.store:
+            return  # a queued result/error must not repaint or alter another investigation
         if err is not None:
             msg = getattr(err, "message", None) or str(err)
             code = getattr(err, "code", type(err).__name__)

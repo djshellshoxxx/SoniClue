@@ -1,6 +1,6 @@
 # 24 Specification audit
 
-Audit date 2026-10-22. The original audits below were performed by the implementation session. A separate review of specs 08 and 09 was completed for TASK-042 on 2026-10-22; findings and fixes are listed in section 4. Synthetic tests still do not establish real-world diagnostic accuracy (TASK-040).
+Latest review cycle: 2026-12-02 (section 6). Historical audit date: 2026-10-22. The original audits below were performed by the implementation session. A separate review of specs 08 and 09 was completed for TASK-042 on 2026-10-22; findings and fixes are listed in section 4. Synthetic tests still do not establish real-world diagnostic accuracy (TASK-040).
 
 Finding format: ID → severity → affected requirement → evidence → impact → correction → verification.
 
@@ -73,7 +73,7 @@ An independent reviewer checked specs 08 and 09 against diagnostic and compariso
 | O-07 | Med | Python callback allocation on slow machines | RISK-004, TASK-021 |
 | O-08 | Low | very long spectrograms skip samples between frames (display only) | documented in spec 08 |
 
-## 4 Scenario walkthroughs
+## 5 Historical scenario walkthroughs
 
 | Scenario | Path | Expected | Verified by | Status |
 |---|---|---|---|---|
@@ -89,8 +89,33 @@ An independent reviewer checked specs 08 and 09 against diagnostic and compariso
 | Offline installation | frozen bundle, empty HOME, no network | runs; self-test; demo; GUI | build smoke (Linux) | PASS (Linux); Windows CI |
 | Report exports | HTML/PDF/JSON/CSV, redaction | classes visible; redacted; versioned | report test | PASS |
 
-## 5 Readiness
+## 6 Independent integration review (2026-12-02)
+
+The coordinator assigned separate storage, lifecycle and branch/GUI workers, then
+invoked a fresh integration reviewer. Each substantial repair received review by
+someone other than its implementer. New adversarial cases reproduced the reported
+defects before repair. The combined local suite passed all 333 cases after the startup/shutdown and
+GUI refresh repairs. Remote integration/build gates remain separate; see
+`../DELIVERY_STATUS.md` for the exact state.
+
+| ID | Severity | Requirement | Evidence and impact | Correction and verification |
+|---|---|---|---|---|
+| I-01 | High | REQ-WF-014 | A delayed background job wrote an old investigation's annotation into the newly opened case; timeout could close resources still in use. | Submission barrier plus cancel/drain, refusal of worker self-waits, and preservation of store/lock on timeout; `test_case_lifecycle_regressions.py`. |
+| I-02 | High | REQ-ACQ-009 | Pending and concurrent finalization, failed startup and cancellation cleanup could lose ownership or delete files before the writer stopped. | App-owned handles, serialized retryable persistence, and drain-confirmed rollback; lifecycle regressions. |
+| I-03 | High | REQ-ACQ-007 | Shutdown during a blocked device-start check marked the session done before a writer subsequently started, permitting evidence deletion and closure of its store. | Startup completion tracking, admission barriers, retryable bounded shutdown and overtaken-output muting; all six deterministic startup/shutdown regressions pass with independent review. |
+| I-04 | High | REQ-STO-005/006 | Derived-array paths and recovery journals could reference outside the case; writable archive preflight could normalize evidence before validation. | Confined paths; validate journal ownership/references before file access; read-only preflight; storage regressions. |
+| I-05 | High | REQ-STO-001 | Capture replacement could rewrite immutable metadata; an audit-write failure left a persisted record whose importer cleanup deleted its raw files. | Reject duplicate IDs before manifest writes; capture document and audit in one transaction; direct retry and audio/bridge import SQL-failure tests. |
+| I-06 | Medium | REQ-STO-005 | A directory named like a partial WAV passed import preflight then broke recovery after installation, leaving an unopenable case. | Per-orphan error containment preserves unexpected entries and records recovery failure; import and repeated-open regressions. |
+| I-07 | High | REQ-SYN-002/003 | Clipping, gaps, non-finite samples or invalid flags could authorize coherent evidence. A short overlap still reported positive frequency eligibility with fewer than eight averages. | Raw-channel validity gates and zero-eligibility rejection; 31 alignment/synchronization tests passed, including clean-reference preservation. |
+| I-08 | Medium | REQ-SYN-002 | The mapping's valid span could extend beyond the shorter loaded recording; unbounded app loading ignored the recovered PR #8 cap. | Bound to both actual durations and at most 1800 seconds per input; explicit partial-span flag and finite-positive setting validation. |
+| I-09 | Medium | REQ-UI-001 | Queued Qt results/errors from a finished job could populate a different or reopened case. Shutdown exceptions still left the Qt close event accepted and hid the window. | Store-identity completion scope, explicit global opt-outs and ignored close event until successful shutdown; 29 offscreen GUI tests passed, including the additional case-refresh repairs below. |
+| I-10 | High | REQ-SEC-003 | Runtime dependency audit reported 42 advisories for Pillow 12.3.0. | Regenerated runtime lock with Pillow 13.0.0, reviewed compatibility, reran reports/GUI and audit: no known lock advisories reported. This does not establish exploitability of each historical advisory. |
+| I-11 | Medium | REQ-PKG-001/002 | Bundles flattened documentation and omitted README wiki/branding paths; source fingerprint omitted shipped docs. | Preserve the document tree/assets and include them in provenance; four release-metadata tests passed. |
+| I-12 | Medium | delivery | Developer wiki publication hid operational failures and had incorrect routes/concurrent update risks. | Authenticated serialized publication, correct source/wiki links, local assets and explicit errors; ten offline Git scenarios passed; actual remote publication pending. |
+| I-13 | High | REQ-UI-001 / REQ-WF-014 | Actual GUI inspection showed old tones, quality flags, actionable capture references and a Comparable: yes result still visible after switching to an empty case. Dashboard counts also lagged the current-case summary. | Clear case-specific rendered/actionable state immediately on case change while retaining same-case refresh results and spectrogram attachment; seven widget regressions failed before repair and passed after independent review. |
+
+## 7 Readiness
 
 * Specification complete for R1 scope: **yes**, except items explicitly BLOCKED (licence, signing, ASIO, bridge hardware, ML) and hardware validation (UNEXECUTED).
-* No material contradictions remain between specs and code. Contracts are single-sourced and generated.
-* Implementation readiness for the next session: see `25-implementation-handoff.md`. Remaining work is hardware qualification, real-world validation, streamed long analysis, signing/licence (owner) and R2 items.
+* Contracts remain single-sourced and generated. Current software verification and unresolved integration gates are recorded in `../DELIVERY_STATUS.md`; historical walkthrough results do not certify a later source revision.
+* Implementation readiness for the next session: see `25-implementation-handoff.md`. Remaining work includes current-head CI/integration, hardware qualification, real-world validation, signing/licence (owner) and R2 items. Streamed long analysis is already implemented (TASK-012).

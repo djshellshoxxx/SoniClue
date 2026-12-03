@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from .. import __version__
 from ..domain.errors import ImportSafetyError, StorageError
 from ..domain.model import AnalysisResult, ArchiveEntry, ArchiveManifest, dump_json, utcnow
-from .files import sha256_file
+from .files import make_readonly, sha256_file
 from .store import CaseStore, Workspace, sqlite_uri
 
 ALLOWED_TOP = {"case.db", "captures", "derived", "reports", "archive.json"}
@@ -147,7 +147,7 @@ def import_case(archive: Path, workspace: Workspace, limits: ImportLimits = Impo
                 raise ImportSafetyError("database in archive is not readable") from None
             finally:
                 conn.close()
-            st = CaseStore(tmpdir)
+            st = CaseStore(tmpdir, readonly=True)
             try:
                 problems = st.verify()
                 if st.case.id != man.case_id:
@@ -161,5 +161,14 @@ def import_case(archive: Path, workspace: Workspace, limits: ImportLimits = Impo
             shutil.rmtree(tmpdir, ignore_errors=True)
             raise
     with workspace.open_case(man.case_id) as s:
+        # ZIP extraction creates writable files. Restore the same protection as
+        # live capture/import after validation and any interrupted-capture recovery.
+        for capture in s.list("capture"):
+            directory = s.capture_dir(capture.id)
+            for chunk in capture.chunks:
+                make_readonly(directory / chunk.file)
+            for original in directory.glob("original.*"):
+                if original.is_file():
+                    make_readonly(original)
         s.audit("archive.import", archive.name, json.dumps({"entries": len(man.entries), "from": man.software_version}))
     return man.case_id

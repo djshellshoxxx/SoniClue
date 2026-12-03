@@ -83,7 +83,7 @@ class DashboardScreen(QWidget):
         bl.addWidget(self.summary)
         lay.addWidget(box, 1)
         ctx.caseChanged.connect(self.refresh)
-        ctx.dataChanged.connect(self.refresh_summary)
+        ctx.dataChanged.connect(self.refresh)
         ctx.diagnosisChanged.connect(self.refresh_summary)
         self.refresh()
 
@@ -172,13 +172,13 @@ class DashboardScreen(QWidget):
 
         self.ctx.app.close_case()
         self.ctx.caseChanged.emit()
-        self.ctx.run(job, done, label="Running simulated demo")
+        self.ctx.run(job, done, label="Running simulated demo", case_bound=False)
 
     def import_archive(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import case archive", "", "SonicClue archive (*.scarchive *.zip)")
         if path:
             self.ctx.run(lambda c: self.ctx.app.import_archive(Path(path)), lambda cid: (self.refresh(), self.ctx.status.emit(f"imported {cid}")),
-                         label="Importing archive")
+                         label="Importing archive", case_bound=False)
 
     def export_archive(self):
         if not self.ctx.require_case(self):

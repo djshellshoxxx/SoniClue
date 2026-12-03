@@ -1,5 +1,9 @@
 # Troubleshooting and Limitations
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="../../cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [All projects](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 For the full symptom table, see [docs/USER_GUIDE.md](../USER_GUIDE.md). Check the repository’s latest [release notes](../RELEASE_NOTES.md), [compatibility matrix](../specs/matrices/compatibility-matrix.csv), and Actions runs for changes since the notes were written.
 
 ## Common problems

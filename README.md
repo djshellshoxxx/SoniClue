@@ -16,6 +16,10 @@ SonicClue helps you find out *what* is making an unwanted noise or vibration, *h
 
 > **Status (0.1.0):** software-complete and tested on synthetic and simulated data. **No audio interface or sensor has been hardware-qualified yet.** All physical devices are listed as UNQUALIFIED. Availability of a build script or packaging configuration does not imply real-hardware qualification. See [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
 
+Current source verification, integration gates and remaining release work are
+recorded in [Delivery coordination](docs/DELIVERY_STATUS.md) and the
+[continuation handoff](docs/CONTINUATION.md).
+
 ## Quick start
 
 ```

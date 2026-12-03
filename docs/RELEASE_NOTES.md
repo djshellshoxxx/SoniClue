@@ -1,6 +1,6 @@
 # SonicClue 0.1.0 release notes
 
-**Release type:** software-complete, **hardware-unqualified** (DEC-010). Original build record dated 2026-10-12; software updates through 2026-10-22.
+**Release type:** software-complete, **hardware-unqualified** (DEC-010). Original build record dated 2026-10-12; software updates through 2026-12-02. Current integration/build gates are recorded in [Delivery coordination](DELIVERY_STATUS.md).
 
 ## What is included
 
@@ -14,7 +14,40 @@
 * Reports in HTML, PDF, JSON and CSV, with statement classes (measured/calculated/inferred/user/unresolved), redaction and versioning. Portable case archives with safe import.
 * Desktop GUI (12 screens, guided and expert modes, Circuit Drift Labs theme) and a complete CLI. Built-in simulator and simulated demo (always labelled SIMULATED).
 
-## Validation actually performed
+## Software repairs through 2026-12-02
+
+- Case changes cancel and drain background work before closing resources. Pending
+  captures remain owned until saving or cancellation cleanup finishes; failed
+  finalization is retryable. Shutdown handles input/output startup races and
+  preserves the case and job runner if its waits time out.
+- Capture records and provenance audit entries commit together. Immutable
+  manifests cannot be overwritten; derived-array references and recovery
+  journals cannot escape the case. Archive preflight is read-only, imported raw
+  evidence regains read-only file modes, and malformed orphan entries do not
+  prevent the remaining case from opening.
+- Independent-device alignment rejects invalid raw recordings and insufficient
+  independent averages. It examines at most 30 minutes and never claims validity
+  beyond either loaded recording's duration. Normal clean shared-reference
+  alignment remains supported; physical qualification is still pending.
+- GUI callbacks and rendered evidence stay with the correct investigation.
+  Switching or closing a case clears old analysis/comparison content and capture
+  action targets; same-case refresh preserves legitimate results. Failed shutdown
+  keeps the window open, and dashboard counts refresh after captures.
+- Runtime Pillow is pinned to 13.0.0; the updated lock audit reports no known
+  advisories at the verification date. Reports and Qt workflows were retested.
+- Standalone bundles retain the complete documentation tree, guide aliases and
+  local Circuit Drift Labs assets. Shipped documentation participates in the
+  source fingerprint. Developer wiki navigation and publication were consolidated
+  from existing branches; actual remote publication is a separate verification
+  gate.
+
+Current verification is recorded with exact source/CI state in
+[Delivery coordination](DELIVERY_STATUS.md). Historical test counts and artifacts
+below describe the original build, not every later revision. No hardware,
+Windows desktop VM, screen-reader or real-world diagnostic qualification is
+implied by synthetic, simulated or offscreen tests.
+
+## Original build validation (2026-10-12)
 
 * 181 automated tests pass on Linux (build VM, Python 3.11): numerical invariants against independent references, adversarial diagnostic cases ADV-001..010, storage/recovery/archive attacks, acquisition failure injection, calibration and synchronization, stimulus interlocks, reports, CLI end to end, and offscreen GUI flows.
 * Contract checks: 20 generated schemas current; 47/47 examples behave as declared (jsonschema and pydantic); 12/12 numerical reference vectors within tolerance.
