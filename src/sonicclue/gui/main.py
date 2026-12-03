@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..app.service import SonicClueApp
-from .common import GuiContext, apply_theme
+from .common import GuiContext, apply_theme, error_box
 from .screens_case import DashboardScreen, HistoryScreen
 from .screens_dx import GuidedScreen, HypothesesScreen, ReportScreen
 from .screens_measure import AnalysisScreen, CompareScreen, LiveScreen
@@ -105,14 +105,21 @@ class MainWindow(QMainWindow):
                                 "See docs/USER_GUIDE.md for details.")
 
     def closeEvent(self, e):  # noqa: N802
-        live = self.stack.widget(self.keys["live"])
-        if getattr(live, "handle", None) is not None and live.handle.state.value == "running":
-            if QMessageBox.question(self, "Recording in progress", "Stop the recording (keeping the data) and quit?") != QMessageBox.Yes:
-                e.ignore()
-                return
-            live.handle.stop()
-            live.handle.finalize(timeout=10)
-        self.ctx.app.shutdown()
+        # Qt starts close events accepted; an exception alone can hide the window.
+        # Retain it unless every finalization and shutdown operation succeeds.
+        e.ignore()
+        try:
+            live = self.stack.widget(self.keys["live"])
+            if getattr(live, "handle", None) is not None and live.handle.state.value == "running":
+                if QMessageBox.question(self, "Recording in progress", "Stop the recording (keeping the data) and quit?") != QMessageBox.Yes:
+                    return
+                live.handle.stop()
+                live.handle.finalize(timeout=10)
+            self.ctx.app.shutdown()
+        except Exception as exc:  # noqa: BLE001 - keep the GUI available for recovery
+            error_box(self, "Could not close SonicClue", f"{exc}\n\nSonicClue will stay open. Wait for pending recording or saving "
+                      "to finish, resolve the reported problem, and try closing again.")
+            return
         e.accept()
 
 

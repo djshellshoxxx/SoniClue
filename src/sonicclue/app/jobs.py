@@ -12,8 +12,11 @@ reach a cancellation point.
 from __future__ import annotations
 
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor, wait
-from typing import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
+from contextlib import contextmanager
+from typing import Callable, Iterator
+
+from ..domain.errors import CancelledError, StateError
 
 
 class CancelToken:
@@ -32,30 +35,73 @@ class JobRunner:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sc-job")
         self._tokens: dict[Future, CancelToken] = {}
         self._lock = threading.Lock()
+        self._local = threading.local()
+        self._quiescing = False
+        self._shutdown = False
 
     def submit(self, fn: Callable, *args, **kwargs) -> tuple[Future, CancelToken]:
         tok = CancelToken()
-        fut = self._pool.submit(fn, *args, cancel=tok, **kwargs)
         with self._lock:
+            if self._quiescing or self._shutdown:
+                raise StateError("background jobs are paused or shut down")
+            fut = self._pool.submit(self._run, fn, args, kwargs, tok)
             self._tokens[fut] = tok
         fut.add_done_callback(self._forget)
         return fut, tok
+
+    def _run(self, fn: Callable, args: tuple, kwargs: dict, token: CancelToken):
+        # Keep this marker for the lifetime of the executor thread, including
+        # Future callbacks that run after the function returns.
+        self._local.worker = True
+        # Starting a queued body and cancelling the batch share one lock. A
+        # non-cooperative queued job must not start after the batch is cancelled.
+        with self._lock:
+            if token():
+                raise CancelledError("job cancelled before starting")
+        return fn(*args, cancel=token, **kwargs)
 
     def _forget(self, fut: Future) -> None:
         with self._lock:
             self._tokens.pop(fut, None)
 
-    def cancel_all(self, timeout: float | None = 30.0) -> None:
-        """Cancel every pending/running job and wait for them to stop (the pool stays usable).
-        Must not be called from a job thread."""
+    @contextmanager
+    def quiesce(self, timeout: float | None = 30.0) -> Iterator[None]:
+        """Cancel and drain jobs, refusing submissions until the context exits.
+
+        Use this barrier around changes to resources jobs may access. On timeout
+        raise SC_STATE before yielding so the caller retains those resources.
+        Call from the controlling thread, never from this runner's own jobs.
+        """
+        if getattr(self._local, "worker", False):
+            raise StateError("cannot wait for background jobs from a job thread")
         with self._lock:
-            items = list(self._tokens.items())
-        for _, tok in items:
-            tok.cancel()
-        wait([f for f, _ in items], timeout=timeout)
+            if self._quiescing:
+                raise StateError("background jobs are already being drained")
+            self._quiescing = True
+            futures = list(self._tokens)
+            for token in self._tokens.values():
+                token.cancel()
+        try:
+            _, pending = wait_futures(futures, timeout=timeout)
+            if pending:
+                raise StateError("background jobs did not stop before the timeout")
+            yield
+        finally:
+            with self._lock:
+                self._quiescing = False
+
+    def cancel_all(self, timeout: float | None = 30.0) -> None:
+        """Cancel pending/running jobs and drain them; keep the pool reusable."""
+        with self.quiesce(timeout):
+            pass
 
     def shutdown(self, wait: bool = True) -> None:
+        if getattr(self._local, "worker", False):
+            raise StateError("cannot shut down the runner from a job thread")
         with self._lock:
+            self._shutdown = True
             for t in list(self._tokens.values()):
                 t.cancel()
-        self._pool.shutdown(wait=wait, cancel_futures=True)
+        # Queued wrappers finish with our CancelledError, keeping completion
+        # callbacks usable (Future.exception() raises on Future.cancel()).
+        self._pool.shutdown(wait=wait)

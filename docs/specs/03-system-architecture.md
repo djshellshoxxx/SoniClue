@@ -73,17 +73,52 @@ Every derived document names its inputs (capture ids, comparison ids, run ids) a
 
 | Thread | Owner | Work | Must not |
 |---|---|---|---|
-| GUI (Qt main) | gui | widgets, timers (100-200 ms polling of live snapshots) | analysis, file I/O beyond small reads, waits on devices |
+| GUI (Qt main) | gui | widgets, timers (100-200 ms polling of live snapshots), controlling-thread case changes and shutdown | routine analysis or bulk file I/O; lifecycle drain waits use the bounded policy below |
 | PortAudio callback | acquisition backend | copy one block into the queue, or record a drop | block, wait on locks held elsewhere, touch storage |
 | capture-writer | CaptureSession | drain queue, zero-fill gaps, write chunks, journal, live meters | call back into the GUI |
 | sc-job x2 | app.jobs | analysis, compare, diagnose, reports, archive, demo, verify, self-test | touch Qt objects (results return via a queued signal) |
 | output watchdog | stimulus | stop playback at deadline | resume output |
 
-Lock inventory and ordering: `CaptureSession._mon_lock` (live meters only, never held during sink I/O); `CaptureWriter._lock` (buffer); `CaseStore._wlock` (SQLite write transactions, RLock); `OutputController._lock` (arming/play), with `_mute_lock` (RLock) taken inside it. There is no lock nesting across subsystems, except `OutputController._lock` → `_mute_lock`.
+Lock inventory: `CaptureSession._mon_lock` protects live meters and is never held
+during sink I/O; `_state_lock` protects startup/state transitions and
+`_startup_done` prevents stream closure before startup settles. `CaptureWriter._lock`
+protects its buffer; `CaseStore._wlock` serializes SQLite transactions (RLock).
+`CaptureHandle._finalize_lock` serializes persistence and cleanup, while
+`SonicClueApp._capture_lock` protects capture admission/ownership and store
+transition checks. Do not hold the app ownership lock across blocking device
+input/output setup. `OutputController._lock` protects arming/play and may nest
+its `_mute_lock` (RLock). Device callbacks must not wait on those ownership or
+persistence locks.
 
 ## 5 Lifecycle and shutdown order (SM-005)
 
-GUI close: (1) if recording, ask, then stop and finalize (data kept); (2) `output.stop()` (muted, disarmed); (3) `jobs.shutdown(wait=True)` (pending jobs cancelled, running ones reach a cancellation point); (4) close the case (SQLite connections closed, lock file removed). A crash at any point leaves journals and the lock. The next open reclaims a stale lock (dead PID on the same host, or older than 12 h) and recovers interrupted captures.
+Case changes and shutdown belong to the controlling thread, never this app's
+job workers or their completion callbacks. `JobRunner.quiesce()` cancels the
+current batch, drains it and refuses new submissions throughout the resource
+transition. Queued cancelled bodies do not execute. A timeout raises `SC_STATE`
+before closing the store or releasing its case lock. Pending capture handles
+refuse a case change before queued finalization jobs are cancelled.
+
+Application shutdown first closes capture admission and snapshots owned handles,
+mutes output and stops each session. It drains jobs, finalizes every remaining
+owned capture, closes the store, then retires the drained executor. The default
+30-second budget bounds waits for jobs, session completion and concurrent
+finalizers; a failed attempt keeps the case/lock and runner available for retry.
+Ownership extends through asynchronous device startup, writer drain and durable
+manifest/provenance persistence. A delayed output startup overtaken by any
+shutdown attempt is muted when the driver returns, even if that attempt timed
+out and admission has reopened.
+
+GUI close asks before stopping a live recording and accepts the Qt close event
+only after successful finalization and shutdown. Failure leaves the window open
+with an actionable error. GUI worker completions are bound to the originating
+store identity by default; stale results/errors are discarded after a case
+change or reopen. Explicit global operations (demo, archive import, self-test,
+loopback) opt out. Tests: `test_case_lifecycle_regressions.py`,
+`test_capture_startup_shutdown.py`, `test_gui_case_lifecycle.py`.
+
+A crash leaves journals and the lock. The next open reclaims a stale lock (dead
+PID on the same host, or older than 12 h) and recovers interrupted captures.
 
 ## 6 Resource ownership (RES-*)
 

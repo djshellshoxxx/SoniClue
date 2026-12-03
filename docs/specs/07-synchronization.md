@@ -1,6 +1,6 @@
 # 07 Synchronization
 
-Code: `src/sonicclue/sync/__init__.py`; app `align_captures`; CLI `align`; GUI Before/after → "Align (multi-device)". Tests: `tests/test_calibration_sync.py` (sync), `tests/test_workflows.py::test_align_two_independent_devices_via_import`.
+Code: `src/sonicclue/sync/__init__.py`, `src/sonicclue/app/alignment.py`; app `align_captures`; CLI `align`; GUI Before/after → "Align (multi-device)". Tests: `tests/test_calibration_sync.py`, `tests/test_alignment_quality.py`, `tests/test_workflows.py::test_align_two_independent_devices_via_import`.
 
 ## 1 Principles
 
@@ -21,9 +21,19 @@ Code: `src/sonicclue/sync/__init__.py`; app `align_captures`; CLI `align`; GUI B
 5. |drift| > 2000 ppm is physically implausible for audio converters: SYNC_INSUFFICIENT, mapping rejected.
 6. Ambiguity: the largest secondary correlation peak (outside ±0.5 ms) divided by the main peak. If > 0.8 (periodic signals), SYNC_AMBIGUOUS, mapping rejected.
 
-Memory bound: `align_captures` reads at most the first `ALIGN_MAX_S` (1800 s) of each capture; offset and drift are well determined over that span and float64 memory stays bounded.
-
 Alignment (`align`): integer shift plus a frequency-domain fractional shift (rounding to whole samples would decorrelate broadband content), drift correction, and the outer 1% of the overlap marked invalid.
+
+The application screens the selected raw channels before estimating timing. It
+honours global and selected-channel manifest flags, rejects clipping, non-finite
+samples, silence, active AGC and gaps in the loaded span, and never edits the
+source arrays. The quality gate is versioned as `quality-gated alignment 1.1.0`
+in `ClockMapping.method`; the public schema remains unchanged.
+
+The application loads at most `min(max_analysis_seconds, 1800)` seconds per
+capture. The setting must be positive and finite. Truncation adds a
+`PARTIAL_CAPTURE` information flag, and `valid_to_s` cannot exceed either loaded
+recording's actual duration. The 30-minute bound applies to clock alignment;
+ordinary spectral analysis retains its separate full-length/spooled path.
 
 ## 4 Eligibility (exact conditions)
 
@@ -37,11 +47,11 @@ Synchronized analysis (coherence, transfer function, delay) between two signals 
 | both channels free of INVALID silence/short flags | required | required |
 | coherence reported only where γ² > max(threshold(n_eff, α=0.05), 0.5) | required | required |
 
-Otherwise the CrossChannelResult is `eligible=false` with a reason, and no coherence evidence is produced (ADV-009).
+Otherwise the CrossChannelResult is `eligible=false` with a reason, and no coherence evidence is produced (ADV-009). For independent-capture alignment, rejected recordings or insufficient independent averages produce a persisted mapping with `eligible_max_freq_hz=0`, explicit quality flags and an empty coherent-frequency list. Timing precision alone cannot authorize synchronized analysis when the common overlap has fewer than eight independent averages.
 
 ## 5 Gaps, phase uncertainty, host timestamps
 
-Gaps are invalid for both signals (common mask). A zero-length `input_overflow` gap inside an aligned span makes the mapping suspect: the reset test usually triggers, and the user is told to re-record. Phase uncertainty at frequency f is 2πfσ_t (reported implicitly through `eligible_max_freq_hz`). Host or bridge timestamps are checked by `check_timestamps` (non-increasing → CLOCK_RESET; > 5% period deviation → NONUNIFORM_TIMESTAMPS). They are never used as the sole basis for synchronized analysis.
+For shared-clock analysis, gaps are invalid for both signals through a common mask. The independent-device estimator assumes contiguous recordings, so the application rejects any gap starting inside either loaded span, including a zero-length `input_overflow`, before estimating a mapping; the user is told to re-record. It does not interpolate missing timing evidence. Phase uncertainty at frequency f is 2πfσ_t (reported implicitly through `eligible_max_freq_hz`). Host or bridge timestamps are checked by `check_timestamps` (non-increasing → CLOCK_RESET; > 5% period deviation → NONUNIFORM_TIMESTAMPS). They are never used as the sole basis for synchronized analysis.
 
 ## 6 Measured accuracy (synthetic, build VM)
 

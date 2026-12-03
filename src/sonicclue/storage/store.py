@@ -16,6 +16,7 @@ of propagating bad data.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import socket
@@ -52,7 +53,7 @@ from ..domain.model import (
     dump_json,
     utcnow,
 )
-from .files import atomic_write_text, sha256_file
+from .files import atomic_write_text, rmtree_force, sha256_file
 from .migrations import STORE_VERSION, migrate
 from .writer import CaptureWriter, read_chunks
 
@@ -123,6 +124,8 @@ class CaseStore:
     def __init__(self, path: Path, *, create: bool = False, case: Case | None = None, readonly: bool = False):
         self.path = Path(path)
         self.readonly = readonly
+        if create and readonly:
+            raise StorageError("case opened read-only", code="SC_READONLY")
         if create:
             if self.path.exists() and any(self.path.iterdir()):
                 raise StorageError(f"case directory {self.path} already exists", code="SC_CASE_EXISTS")
@@ -135,8 +138,9 @@ class CaseStore:
         if not readonly:
             self._acquire_lock()
         try:
-            for d in ("captures", "derived", "reports"):
-                (self.path / d).mkdir(exist_ok=True)
+            if not readonly:
+                for d in ("captures", "derived", "reports"):
+                    (self.path / d).mkdir(exist_ok=True)
             conn = self._conn()
             if create:
                 with self._tx() as c:
@@ -239,10 +243,15 @@ class CaseStore:
         self._all_conns = []
         self._local = threading.local()
 
-    @contextmanager
-    def _tx(self) -> Iterator[sqlite3.Connection]:
+    def _check_writable(self) -> None:
+        if self._closed:
+            raise StorageError("case is closed")
         if self.readonly:
             raise StorageError("case opened read-only", code="SC_READONLY")
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        self._check_writable()
         with self._wlock:
             c = self._conn()
             c.execute("BEGIN IMMEDIATE")
@@ -260,7 +269,7 @@ class CaseStore:
         if not isinstance(doc, model):
             raise ValidationError(f"{kind} expects {model.__name__}")
         doc_id = getattr(doc, "id")
-        verb = "INSERT OR REPLACE" if replace else "INSERT"
+        verb = "INSERT OR REPLACE" if replace and kind != "capture" else "INSERT"
         with self._tx() as c:
             try:
                 c.execute(f"{verb} INTO documents (kind, id, parent, json, created) VALUES (?,?,?,?,?)",
@@ -322,13 +331,30 @@ class CaseStore:
         return self.path / "captures" / capture_id
 
     def new_capture_writer(self, capture_id: str, sample_rate: float, channels: int, header: dict) -> CaptureWriter:
+        self._check_writable()
         return CaptureWriter(self.capture_dir(capture_id), capture_id, sample_rate, channels, header)
 
     def save_capture(self, manifest: CaptureManifest) -> None:
-        d = self.capture_dir(manifest.id)
-        atomic_write_text(d / "manifest.json", dump_json(manifest))
-        self.put("capture", manifest, parent=manifest.case_id, replace=False)
-        self.audit("capture.add", manifest.id, f"{manifest.source} {manifest.duration_s:.1f}s {manifest.context.condition_label}")
+        self._check_writable()
+        if not isinstance(manifest, CaptureManifest):
+            raise ValidationError("capture expects CaptureManifest")
+        with self._tx() as c:
+            # Reject overwrites before touching the immutable on-disk manifest.
+            # The transaction also prevents insertion of this id between the
+            # check and the database insert below.
+            if c.execute("SELECT 1 FROM documents WHERE kind='capture' AND id=?", (manifest.id,)).fetchone():
+                raise StorageError(f"capture {manifest.id} already exists (immutable)", code="SC_IMMUTABLE")
+            d = self.capture_dir(manifest.id)
+            payload = dump_json(manifest)
+            atomic_write_text(d / "manifest.json", payload)
+            # Keep capture provenance and its document in one commit. A failed
+            # audit must not leave a committed row whose import cleanup removes
+            # the files, or whose finalization retry silently skips the audit.
+            now = utcnow().isoformat()
+            c.execute("INSERT INTO documents (kind, id, parent, json, created) VALUES ('capture',?,?,?,?)",
+                      (manifest.id, manifest.case_id, payload, now))
+            c.execute("INSERT INTO audit (ts, action, target, detail) VALUES (?, 'capture.add', ?, ?)",
+                      (now, manifest.id, f"{manifest.source} {manifest.duration_s:.1f}s {manifest.context.condition_label}"))
 
     def load_capture_data(self, manifest: CaptureManifest, start: int = 0, stop: int | None = None,
                           verify: bool = False) -> np.ndarray:
@@ -338,13 +364,31 @@ class CaseStore:
         return d
 
     # ---------------- derived ----------------
+    def _derived_path(self, name: str) -> Path:
+        """Resolve a stored array filename without following it outside derived/."""
+        if not name or name in (".", "..") or any(c in name for c in ("/", "\\", ":", "\x00")):
+            raise IntegrityError(f"unsafe derived array reference: {name!r}")
+        root = self.path.resolve() / "derived"
+        path = root / name
+        try:
+            contained = path.resolve().is_relative_to(root)
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            raise IntegrityError(f"unsafe derived array reference: {name!r}")
+        return path
+
     def save_analysis(self, result: AnalysisResult, arrays: dict[str, np.ndarray]) -> AnalysisResult:
+        self._check_writable()
         if arrays:
             name = f"{result.id}.npz"
-            tmp = self.path / "derived" / f".{name}.tmp.npz"
+            target = self._derived_path(name)
+            tmp = target.with_name(f".{name}.tmp.npz")
             np.savez_compressed(tmp, **arrays)
-            os.replace(tmp, self.path / "derived" / name)
+            os.replace(tmp, target)
             result = result.model_copy(update={"arrays_file": name})
+        elif result.arrays_file:
+            self._derived_path(result.arrays_file)
         self.put("analysis", result, parent=result.capture_id)
         self.audit("analysis.add", result.id, f"capture {result.capture_id} alg {result.algorithm_version}")
         return result
@@ -352,8 +396,8 @@ class CaseStore:
     def load_arrays(self, result: AnalysisResult) -> dict[str, np.ndarray]:
         if not result.arrays_file:
             return {}
-        p = self.path / "derived" / result.arrays_file
-        if not p.exists():
+        p = self._derived_path(result.arrays_file)
+        if not p.is_file():
             raise IntegrityError(f"derived arrays {result.arrays_file} missing (re-run analysis)")
         with np.load(p, allow_pickle=False) as z:
             return {k: z[k] for k in z.files}
@@ -386,35 +430,54 @@ class CaseStore:
                 elif sha256_file(p) != c.sha256:
                     problems.append(f"capture {m.id}: checksum mismatch in {c.file}")
         for a in self.list("analysis") if not problems else []:
-            if a.arrays_file and not (self.path / "derived" / a.arrays_file).exists():
-                problems.append(f"analysis {a.id}: derived arrays missing (re-run analysis)")
+            if a.arrays_file:
+                try:
+                    if not self._derived_path(a.arrays_file).is_file():
+                        problems.append(f"analysis {a.id}: derived arrays missing (re-run analysis)")
+                except IntegrityError as exc:
+                    problems.append(f"analysis {a.id}: {exc}")
         return problems
 
     def recover(self) -> list[str]:
         """Rebuild manifests for captures interrupted by a crash (journal without
         a stored manifest). Returns the ids of recovered captures."""
+        self._check_writable()
         known = {r[0] for r in self._conn().execute("SELECT id FROM documents WHERE kind='capture'").fetchall()}
         recovered = []
         for d in sorted((self.path / "captures").glob("*")):
-            if not d.is_dir() or d.name in known:
+            if d.is_symlink() or not d.is_dir() or d.name in known:
                 continue
             j = d / "journal.json"
-            for part in d.glob("*.part"):
-                part.unlink(missing_ok=True)
-            if not j.exists():
-                continue
             try:
+                # A malformed orphan must not make an otherwise valid case
+                # impossible to open. Only regular partial files are cleanup
+                # candidates; preserve unexpected directories and links.
+                for part in d.glob("*.part"):
+                    if part.is_symlink() or not part.is_file():
+                        raise IntegrityError("unexpected partial-file entry in capture directory")
+                    part.unlink(missing_ok=True)
+                if not j.exists():
+                    continue
+                if j.is_symlink():
+                    raise IntegrityError("unsafe recovery journal reference")
                 info = json.loads(j.read_text())
-                chunks = [ChunkRef(**c) for c in info["chunks"] if (d / c["file"]).exists()
-                          and sha256_file(d / c["file"]) == c["sha256"]]
+                hdr = dict(info["header"])
+                if (info.get("capture_id") != d.name or hdr.get("id") != d.name
+                        or hdr.get("case_id") != self.case.id):
+                    raise IntegrityError("recovery journal does not belong to this capture and case")
+                # Journals are also untrusted archive input: validate references
+                # before looking up or hashing any path they contain.
+                chunks = [ChunkRef(**c) for c in info["chunks"]]
                 # keep only the contiguous verified prefix
                 good, pos = [], 0
                 for c in chunks:
-                    if c.start_frame != pos:
+                    path = d / c.file
+                    if c.file in (".", "..") or path.is_symlink():
+                        raise IntegrityError("unsafe chunk reference in recovery journal")
+                    if c.start_frame != pos or not path.is_file() or sha256_file(path) != c.sha256:
                         break
                     good.append(c)
                     pos += c.frames
-                hdr = dict(info["header"])
                 quality = [QualityFlag(**q) for q in hdr.pop("quality", [])]
                 quality += [
                     QualityFlag(code=QualityCode.RECOVERED_CAPTURE, severity=Severity.WARNING,
@@ -441,6 +504,9 @@ class CaseStore:
             dst.close()
 
 
+_CASE_ID_RE = re.compile(r"[A-Za-z0-9_\-]{6,64}")
+
+
 class Workspace:
     """Root folder holding cases (``cases/``) and ``settings.json``."""
 
@@ -449,6 +515,8 @@ class Workspace:
         (self.root / "cases").mkdir(parents=True, exist_ok=True)
 
     def case_path(self, case_id: str) -> Path:
+        if not _CASE_ID_RE.fullmatch(case_id or ""):
+            raise StorageError(f"no such case (invalid id {case_id!r})", code="SC_NOT_FOUND")
         return self.root / "cases" / case_id
 
     def create_case(self, title: str, **fields) -> CaseStore:
@@ -481,12 +549,7 @@ class Workspace:
         p = self.case_path(case_id)
         if (p / "case.lock").exists():
             raise CaseLockedError("close the case before deleting it")
-        for f in p.rglob("*"):
-            try:
-                os.chmod(f, 0o666)
-            except OSError:
-                pass
-        shutil.rmtree(p)
+        rmtree_force(p)
 
     @staticmethod
     def iso(dt: datetime) -> str:

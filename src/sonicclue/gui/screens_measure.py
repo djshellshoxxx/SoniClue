@@ -353,8 +353,8 @@ class AnalysisScreen(QWidget):
         sp.addWidget(right)
         sp.setSizes([280, 900])
         lay.addWidget(sp)
-        for s in (ctx.caseChanged, ctx.dataChanged):
-            s.connect(self.refresh)
+        ctx.caseChanged.connect(self.reset)
+        ctx.dataChanged.connect(self.refresh)
         ctx.modeChanged.connect(self.apply_mode)
         self.apply_mode()
         self.refresh()
@@ -364,6 +364,22 @@ class AnalysisScreen(QWidget):
         self.expert_box.setVisible(ex)
         for i in (3, 4, 6):
             self.tabs.setTabVisible(i, ex)
+
+    def clear_analysis(self):
+        # Clear the action target before channel-change signals can redraw it.
+        self.cur = None
+        self.summary.clear()
+        self.spec_ch.clear()
+        self.specimg.clear()
+        for plot in (self.psd, self.wave, self.coh, self.env):
+            plot.clear()
+        for tbl in (self.peaks, self.bands, self.flags):
+            tbl.setRowCount(0)
+
+    def reset(self):
+        # A replacement case may load asynchronously; old evidence must vanish now.
+        self.clear_analysis()
+        self.refresh()
 
     def refresh(self):
         self.caps.blockSignals(True)
@@ -380,9 +396,8 @@ class AnalysisScreen(QWidget):
         if self._ids:
             self.caps.setCurrentRow(len(self._ids) - 1)
         else:
+            self.clear_analysis()
             self.summary.setPlainText("No captures yet. Record one on the Live screen or run a guided test.")
-            for w in (self.psd, self.wave, self.coh, self.env):
-                w.clear()
 
     def select(self, i):
         if i < 0 or i >= len(getattr(self, "_ids", [])):
@@ -596,14 +611,25 @@ class CompareScreen(QWidget):
         av.addWidget(self.al_out)
         tabs.addTab(aw, "Align (multi-device)")
         lay.addWidget(tabs, 2)
-        for s in (ctx.caseChanged, ctx.dataChanged):
-            s.connect(self.refresh)
+        ctx.caseChanged.connect(self.reset)
+        ctx.dataChanged.connect(self.refresh)
+        self.refresh()
+
+    def reset(self):
+        # Keep current-case results across dataChanged, including show() below.
+        self.result.clear()
+        self.chart.clear()
+        self.tones.setRowCount(0)
+        self.al_out.clear()
         self.refresh()
 
     def refresh(self):
         for lst in (self.a, self.b):
             lst.clear()
         self.chn.clear()
+        for cb in (self.al_ref_ch, self.al_oth_ch):
+            cb.clear()
+        self.prev.setRowCount(0)
         if not self.ctx.app.store:
             return
         labels = []
@@ -618,7 +644,6 @@ class CompareScreen(QWidget):
         for lab in labels:
             self.chn.addItem(lab, lab)
         for cb in (self.al_ref_ch, self.al_oth_ch):
-            cb.clear()
             for lab in labels:
                 cb.addItem(lab, lab)
         fill_table(self.prev, [[c.created_utc.strftime("%m-%d %H:%M"), f"{c.label_a} -> {c.label_b}", c.channel_label,

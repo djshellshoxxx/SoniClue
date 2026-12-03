@@ -5,8 +5,10 @@ both modes run the same measurement and evidence engine. It owns the
 workspace, the open case store, the audio backends, the output controller,
 the job runner and the settings.
 
-Thread rules: methods may be called from the GUI thread or a job thread.
-CaseStore is thread-safe. Live capture runs in its own session threads.
+Thread rules: data operations may be called from the GUI thread or a job thread.
+Changing the open case and shutdown belong to the controlling thread, so they
+can drain this app's jobs before closing their resources. CaseStore is thread-safe.
+Live capture runs in its own session threads; the app owns handles until finalized.
 ``CaptureHandle.finalize()`` must be called exactly once (it is idempotent)
 from any thread after the session reaches a terminal state.
 """
@@ -14,10 +16,14 @@ from any thread after the session reaches a terminal state.
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import shutil
+import threading
+import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +32,7 @@ import numpy as np
 from .. import BUILD_ID, __version__, procedures
 from ..acquisition import importer
 from ..acquisition.backends import PortAudioBackend, SimulatedBackend, SimWorld
+from ..acquisition.multi import MultiCaptureSession
 from ..acquisition.session import CaptureSession, SessionState
 from ..analysis.pipeline import analyze as run_analysis
 from ..analysis.spool import ChannelSpool
@@ -60,7 +67,7 @@ from ..reporting.builder import ReportInputs, build_report
 from ..sensors import calibration as cal
 from ..stimulus import OutputController
 from ..storage.archive import export_case, import_case
-from ..storage.files import atomic_write_text, make_readonly, sha256_file
+from ..storage.files import atomic_write_text, make_readonly, rmtree_force, sha256_file
 from ..storage.store import CaseStore, Workspace, new_id
 from .jobs import JobRunner
 
@@ -68,7 +75,7 @@ from .jobs import JobRunner
 # MAX_ANALYSIS_S matches the 4 h live-capture limit (spec 16).
 SPOOL_ABOVE_S = 600
 MAX_ANALYSIS_S = 4 * 3600
-ALIGN_MAX_S = 1800  # clock alignment reads at most the first 30 min of each capture (offset + drift are well determined; bounds float64 memory)
+ALIGN_MAX_S = 1800  # bound the independent-clock estimator's in-memory span
 
 DEFAULT_SETTINGS = {"mode": "guided", "backend": "portaudio", "device": None, "samplerate": 48000, "output_device": None,
                     "analysis": {}, "auto_analyze": True, "max_analysis_seconds": MAX_ANALYSIS_S}
@@ -104,6 +111,7 @@ class CaptureHandle:
         self.manifest: CaptureManifest | None = None
         self.stimulus_played: StimulusRecord | None = None
         self._finalized = False
+        self._finalize_lock = threading.Lock()
 
     @property
     def state(self) -> SessionState:
@@ -118,24 +126,40 @@ class CaptureHandle:
         self.app.output.stop()
 
     def finalize(self, timeout: float | None = None) -> CaptureManifest | None:
-        """Wait for the session and persist the manifest (or discard on cancel)."""
+        """Wait for the session and persist once, serializing concurrent callers.
+
+        A failed save leaves the handle pending so it can be retried before the
+        case is closed. Cancelled captures are discarded only by this method.
+        """
+        started = time.monotonic()
+        if not self._finalize_lock.acquire(timeout=-1 if timeout is None else max(0.0, timeout)):
+            raise StateError("capture finalization did not finish within timeout")
+        try:
+            remaining = None if timeout is None else max(0.0, timeout - (time.monotonic() - started))
+            return self._finalize(remaining)
+        finally:
+            self._finalize_lock.release()
+
+    def _mark_finalized(self) -> None:
+        self._finalized = True
+        with self.app._capture_lock:
+            self.app._capture_handles.pop(self.id, None)
+
+    def _finalize(self, timeout: float | None) -> CaptureManifest | None:
         if self._finalized:
             return self.manifest
         oc = self.session.wait(timeout)
         self.app.output.stop()
-        self._finalized = True
         cdir = self.store.capture_dir(self.id)
         if oc.state is SessionState.CANCELLED:
-            for f in cdir.rglob("*"):
-                try:
-                    os.chmod(f, 0o666)
-                except OSError:
-                    pass
-            shutil.rmtree(cdir, ignore_errors=True)
+            if cdir.exists():
+                rmtree_force(cdir)
             self.store.audit("capture.cancel", self.id, "discarded by user")
+            self._mark_finalized()
             return None
         if oc.frames == 0:
             shutil.rmtree(cdir, ignore_errors=True)
+            self._mark_finalized()
             raise StorageError(f"capture produced no data: {oc.error or 'unknown error'}", code="SC_CAPTURE_EMPTY")
         flags = list(oc.flags)
         if self.source == "simulated":
@@ -145,10 +169,79 @@ class CaptureHandle:
         if status == "partial":
             flags.append(QualityFlag(code=QualityCode.PARTIAL_CAPTURE, severity=Severity.WARNING,
                                      message="capture ended early; data up to the failure is kept"))
-        self.manifest = self.app._build_manifest(self.id, self.store, self.spec, self.device, self.source, oc.frames,
-                                                 oc.chunks, oc.gaps, flags, status, self.stimulus_played)
-        self.store.save_capture(self.manifest)
+        if self.manifest is None:
+            self.manifest = self.app._build_manifest(self.id, self.store, self.spec, self.device, self.source, oc.frames,
+                                                     oc.chunks, oc.gaps, flags, status, self.stimulus_played)
+        # A caller may fail after successful persistence. Retrying must recognize
+        # that exact immutable record rather than insert it again.
+        saved = self.store.get("capture", self.id)
+        if saved is None:
+            self.store.save_capture(self.manifest)
+        elif saved != self.manifest:
+            raise StorageError(f"capture {self.id} already exists (immutable)", code="SC_IMMUTABLE")
+        self._mark_finalized()
         return self.manifest
+
+
+@dataclass
+class MultiCaptureOutcome:
+    """Completed captures and their estimated clock mappings (one per secondary device)."""
+
+    captures: list[CaptureManifest]
+    alignments: list[dict]
+
+
+class MultiCaptureHandle:
+    """Own several live capture handles and align them after persistence."""
+
+    def __init__(self, app: "SonicClueApp", handles: list[CaptureHandle], alignment_channels: list[str]):
+        self.app, self.handles, self.alignment_channels = app, handles, alignment_channels
+        self._outcome: MultiCaptureOutcome | None = None
+
+    @property
+    def states(self) -> dict[str, SessionState]:
+        return {h.id: h.state for h in self.handles}
+
+    def stop(self) -> None:
+        for handle in self.handles:
+            handle.session.stop()
+
+    def cancel(self) -> None:
+        for handle in self.handles:
+            handle.session.cancel()
+
+    def finalize(self, timeout: float | None = None) -> MultiCaptureOutcome:
+        """Persist each stream, then estimate each secondary clock against the first.
+
+        Alignment errors do not discard valid recordings. They are returned inline
+        as an error record so users retain the capture and can retry with another
+        reference channel or use independent spectral analyses.
+        """
+        if self._outcome is not None:
+            return self._outcome
+        import time
+
+        deadline = None if timeout is None else time.monotonic() + timeout
+        manifests: list[CaptureManifest] = []
+        for handle in self.handles:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            manifest = handle.finalize(timeout=remaining)
+            if manifest is not None:
+                manifests.append(manifest)
+        alignments: list[dict] = []
+        if len(manifests) == len(self.handles) and all(m.status == "complete" for m in manifests):
+            reference = manifests[0]
+            ref_label = self.alignment_channels[0]
+            for other, other_label in zip(manifests[1:], self.alignment_channels[1:]):
+                try:
+                    result = self.app.align_captures(reference.id, other.id, ref_label, other_label)
+                    alignments.append({"reference_capture_id": reference.id, "other_capture_id": other.id,
+                                       **result})
+                except Exception as exc:  # noqa: BLE001 - preserve saved recordings if alignment cannot be estimated
+                    alignments.append({"reference_capture_id": reference.id, "other_capture_id": other.id,
+                                       "error": str(exc)})
+        self._outcome = MultiCaptureOutcome(captures=manifests, alignments=alignments)
+        return self._outcome
 
 
 class SonicClueApp:
@@ -156,6 +249,11 @@ class SonicClueApp:
         self.workspace = Workspace(workspace or default_workspace())
         self.settings = self._load_settings()
         self.store: CaseStore | None = None
+        self._capture_lock = threading.RLock()
+        self._capture_handles: dict[str, CaptureHandle] = {}
+        self._shutting_down = False
+        self._shutdown_complete = False
+        self._shutdown_attempt = 0
         self.sim = SimulatedBackend(sim_world, speed=sim_speed)
         self._pa: PortAudioBackend | None = None
         self._pa_error: str | None = None
@@ -219,31 +317,64 @@ class SonicClueApp:
 
     def create_case(self, title: str, problem: ProblemDescription | None = None, equipment: list[Equipment] | None = None,
                     sensors: list[SensorDescriptor] | None = None, open_it: bool = True) -> str:
-        st = self.workspace.create_case(title, problem=problem or ProblemDescription(), equipment=equipment or [],
-                                        sensors=sensors or [])
-        cid = st.case.id
         if open_it:
-            self.close_case()
-            self.store = st
-        else:
-            st.close()
-        return cid
+            self._require_finalized_captures()
+        with self.jobs.quiesce() if open_it else nullcontext():
+            if open_it:
+                self._require_finalized_captures()
+            st = self.workspace.create_case(title, problem=problem or ProblemDescription(), equipment=equipment or [],
+                                            sensors=sensors or [])
+            cid = st.case.id
+            if open_it:
+                try:
+                    self._close_store()
+                except BaseException:
+                    st.close()
+                    raise
+                self.store = st
+            else:
+                st.close()
+            return cid
 
     def open_case(self, case_id: str) -> CaseStore:
-        self.close_case()
-        self.store = self.workspace.open_case(case_id)
-        return self.store
+        self._require_finalized_captures()
+        with self.jobs.quiesce():
+            self._close_store()
+            self.store = self.workspace.open_case(case_id)
+            return self.store
 
     def close_case(self) -> None:
-        if self.store is not None:
-            self.jobs.cancel_all()  # no job may touch the case after it is closed
-            self.store.close()
-            self.store = None
+        """Drain background work before closing; leave the case open on timeout."""
+        # Refusing a switch must not cancel a queued job saving this capture.
+        self._require_finalized_captures()
+        with self.jobs.quiesce():
+            self._close_store()
+
+    def _close_store(self) -> None:
+        """Close the store while the caller holds the job-submission barrier."""
+        with self._capture_lock:
+            self._require_finalized_captures()
+            if self.store is not None:
+                self.store.close()
+                self.store = None
+
+    def _require_finalized_captures(self) -> None:
+        with self._capture_lock:
+            if any(not handle._finalized for handle in self._capture_handles.values()):
+                raise StateError("finish or cancel and finalize pending captures before changing cases")
+
+    def _require_capture_admission(self) -> None:
+        if self._shutting_down:
+            raise StateError("application is shutting down; cannot start a capture")
 
     def delete_case(self, case_id: str) -> None:
         if self.store and self.store.case.id == case_id:
-            self.close_case()
-        self.workspace.delete_case(case_id)
+            self._require_finalized_captures()
+            with self.jobs.quiesce():
+                self._close_store()
+                self.workspace.delete_case(case_id)
+        else:
+            self.workspace.delete_case(case_id)
 
     def _s(self) -> CaseStore:
         if self.store is None:
@@ -297,7 +428,10 @@ class SonicClueApp:
         if len(set(labels)) != len(labels):
             raise ValidationError("channel labels must be unique")
 
-    def start_capture(self, spec: CaptureSpec) -> CaptureHandle:
+    def _prepare_capture(self, spec: CaptureSpec) -> CaptureHandle:
+        """Validate and journal a capture without opening its device stream."""
+        with self._capture_lock:
+            self._require_capture_admission()
         store = self._s()
         self._validate_channels(spec.channels)
         if spec.duration_s <= 0 or spec.duration_s > 4 * 3600:
@@ -318,33 +452,103 @@ class SonicClueApp:
         d = descs[dev]
         info = DeviceInfo(backend="simulated" if spec.backend == "simulated" else "portaudio", host_api=d.host_api, name=d.name,
                           device_index=dev, exclusive_mode=spec.exclusive)
-        cid = new_id("cap")
-        writer = store.new_capture_writer(cid, spec.samplerate, nch, header={})
-        sess = CaptureSession(be, dev, spec.samplerate, nch, writer, duration_s=spec.duration_s, exclusive=spec.exclusive)
-        handle = CaptureHandle(self, store, sess, cid, spec, info, "simulated" if spec.backend == "simulated" else "live")
-        # journal header: everything needed to rebuild the manifest after a crash
-        hdr = json.loads(dump_json(self._build_manifest(cid, store, spec, info, handle.source, 0, [], [], [], "complete", spec.stimulus)))
-        for k in ("frames", "chunks", "status"):
-            hdr.pop(k, None)
-        writer.header = hdr
-        writer._journal()
+        # Device discovery may block. Recheck admission before creating files,
+        # and register ownership atomically with shutdown's handle snapshot.
+        with self._capture_lock:
+            self._require_capture_admission()
+            if self.store is not store:
+                raise StateError("open case changed during capture setup")
+            cid = new_id("cap")
+            writer = store.new_capture_writer(cid, spec.samplerate, nch, header={})
+            sess = CaptureSession(be, dev, spec.samplerate, nch, writer, duration_s=spec.duration_s, exclusive=spec.exclusive)
+            handle = CaptureHandle(self, store, sess, cid, spec, info, "simulated" if spec.backend == "simulated" else "live")
+            # journal header: everything needed to rebuild the manifest after a crash
+            hdr = json.loads(dump_json(self._build_manifest(cid, store, spec, info, handle.source, 0, [], [], [], "complete", spec.stimulus)))
+            for k in ("frames", "chunks", "status"):
+                hdr.pop(k, None)
+            writer.header = hdr
+            writer._journal()
+            self._capture_handles[cid] = handle
+            return handle
+
+    def _discard_failed_capture(self, handle: CaptureHandle) -> None:
+        """Roll back a prepared stream only after its writer has stopped.
+
+        On drain or cleanup failure retain ownership and files for a later
+        shutdown/finalization attempt, preserving the original startup error.
+        """
         try:
-            sess.start()
+            handle.session.cancel()
+            handle.session.wait(timeout=10)
+            directory = handle.store.capture_dir(handle.id)
+            if directory.exists():
+                rmtree_force(directory)
+        except Exception:  # noqa: BLE001 - retain pending ownership on cleanup failure
+            return
+        handle._mark_finalized()
+
+    def start_capture(self, spec: CaptureSpec) -> CaptureHandle:
+        handle = self._prepare_capture(spec)
+        try:
+            handle.session.start()
         except Exception:
-            shutil.rmtree(store.capture_dir(cid), ignore_errors=True)
+            self._discard_failed_capture(handle)
             raise
         if spec.stimulus is not None:
             try:
+                with self._capture_lock:
+                    self._require_capture_admission()
+                    attempt = self._shutdown_attempt
                 handle.stimulus_played = self.output.play(spec.stimulus, spec.duration_s)
+                # An output driver can return after a timed-out shutdown has
+                # reopened admission. That older startup must still be muted.
+                with self._capture_lock:
+                    interrupted = attempt != self._shutdown_attempt
+                if interrupted:
+                    self.output.stop()
+                    raise StateError("shutdown interrupted capture startup")
             except BaseException:
-                sess.cancel()
-                try:
-                    sess.wait(timeout=15)
-                except Exception:  # noqa: BLE001
-                    pass
-                shutil.rmtree(store.capture_dir(cid), ignore_errors=True)
+                self._discard_failed_capture(handle)
                 raise
         return handle
+
+    def start_multi_capture(self, specs: list[CaptureSpec], *, alignment_channels: list[str] | None = None) -> MultiCaptureHandle:
+        """Start 2+ device streams as one all-or-nothing session.
+
+        Each device gets its own manifest and clock domain. After finalization the
+        first device is the reference; its configured channel is aligned with the
+        corresponding channel on each other device. Correlation gates determine
+        whether the resulting mappings permit synchronized analysis.
+        """
+        if len(specs) < 2:
+            raise ValidationError("multi-device capture requires at least two device specifications")
+        durations = [s.duration_s for s in specs]
+        if any(d <= 0 or d > 4 * 3600 for d in durations):
+            raise ValidationError("duration must be between 0 and 4 hours")
+        if max(durations) - min(durations) > 1e-9:
+            raise ValidationError("all devices in a multi-device session must use the same duration")
+        if any(s.stimulus is not None for s in specs):
+            raise ValidationError("multi-device capture cannot start test-signal output")
+        if alignment_channels is None:
+            alignment_channels = [s.channels[0].label if s.channels else "" for s in specs]
+        if len(alignment_channels) != len(specs) or any(not x for x in alignment_channels):
+            raise ValidationError("provide one valid alignment channel label per device")
+
+        handles: list[CaptureHandle] = []
+        try:
+            for spec, label in zip(specs, alignment_channels):
+                if not any(c.label == label for c in spec.channels):
+                    raise ValidationError(f"alignment channel {label!r} is not in that device's channel list")
+                handles.append(self._prepare_capture(spec))
+            coordinator = MultiCaptureSession.from_sessions({h.id: h.session for h in handles})
+            coordinator.start()
+        except Exception:
+            # Confirm rollback even if the coordinator could not drain a writer.
+            # Timed-out streams remain owned and their files stay recoverable.
+            for handle in handles:
+                self._discard_failed_capture(handle)
+            raise
+        return MultiCaptureHandle(self, handles, list(alignment_channels))
 
     def capture_blocking(self, spec: CaptureSpec, timeout_extra: float = 30.0) -> CaptureManifest | None:
         h = self.start_capture(spec)
@@ -481,37 +685,27 @@ class SonicClueApp:
         interfaces recorded at the same time) and, where timing allows, compute
         coherence between the reference channel and the aligned other channel, limited
         to the eligible band. Stores the ClockMapping in the case."""
-        from ..domain.model import ClockMapping  # noqa: F401
-        from ..dsp import cross, spectral
-        from ..sync import align, estimate_mapping
+        from .alignment import analyze_alignment
 
         mr, mo = self.capture(ref_id), self.capture(other_id)
-        cr = [c.label for c in mr.channels].index(ref_label)
-        co = [c.label for c in mo.channels].index(other_label)
-        lim = min(float(self.settings.get("max_analysis_seconds", MAX_ANALYSIS_S)), ALIGN_MAX_S)
+        try:
+            cr = [c.label for c in mr.channels].index(ref_label)
+            co = [c.label for c in mo.channels].index(other_label)
+        except ValueError as exc:
+            raise ValidationError("choose an existing alignment channel in each capture") from exc
+        try:
+            requested_limit = float(self.settings.get("max_analysis_seconds", MAX_ANALYSIS_S))
+        except (ValueError, TypeError) as exc:
+            raise ValidationError("max_analysis_seconds must be a positive finite number") from exc
+        if not math.isfinite(requested_limit) or requested_limit <= 0:
+            raise ValidationError("max_analysis_seconds must be a positive finite number")
+        lim = min(requested_limit, ALIGN_MAX_S)
         xr = self.capture_data(ref_id, 0.0, lim)[:, cr].astype(float)
         xo = self.capture_data(other_id, 0.0, lim)[:, co].astype(float)
-        mapping, flags, o_rs = estimate_mapping(xr, mr.sample_rate_hz, xo, mo.sample_rate_hz, ref_id=ref_id, other_id=other_id)
+        out = analyze_alignment(mr, mo, xr, xo, mr.channels[cr].index, mo.channels[co].index)
+        mapping = out["mapping"]
         self._s().put("clock_mapping", mapping, parent=ref_id)
         self._s().audit("sync.mapping", mapping.id, f"{ref_id}<-{other_id} offset {mapping.offset_s:.6f}s drift {mapping.drift_ppm:.1f}ppm")
-        out = {"mapping": mapping, "flags": flags, "coherent": [], "n_averages": 0, "threshold": 1.0}
-        if mapping.eligible_max_freq_hz <= 0:
-            return out
-        al, valid = align(o_rs, mapping, mr.sample_rate_hz, len(xr))
-        plan = spectral.plan_segments(valid, mr.sample_rate_hz, 2.0, 0.5, 8)
-        if plan is None or not plan.sufficient:
-            out["flags"] = flags + [QualityFlag(code=QualityCode.INSUFFICIENT_AVERAGES, severity=Severity.WARNING,
-                                                message="aligned overlap too short for coherence")]
-            return out
-        f, pxx, pyy, pxy = spectral.masked_csd(xr, al, mr.sample_rate_hz, plan)
-        coh, h1, ok = cross.coherence_and_transfer(pxx, pyy, pxy)
-        thr = max(cross.coherence_threshold(plan.n_eff, 0.05), 0.5)
-        sel = ok & (f > 0) & (f <= mapping.eligible_max_freq_hz) & (coh > thr)
-        idx = np.flatnonzero(sel)
-        if len(idx):
-            top = idx[np.argsort(coh[idx])[::-1][:15]]
-            out["coherent"] = [(float(f[k]), float(coh[k])) for k in sorted(top)]
-        out["n_averages"], out["threshold"] = plan.n_eff, thr
         return out
 
     # ---------------- diagnosis ----------------
@@ -859,9 +1053,43 @@ class SonicClueApp:
         return {"sonicclue": __version__, "build": BUILD_ID, "python": platform.python_version(), "os": platform.platform(),
                 "numpy": numpy.__version__, "scipy": scipy.__version__, "portaudio": pa, "workspace": str(self.workspace.root)}
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout: float | None = 30.0) -> None:
+        """Stop owned work before closing; keep the case and runner on timeout.
+
+        The timeout bounds waits for jobs, session completion and concurrent
+        finalization. A failed attempt can be retried by the controlling thread.
+        """
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+
+        def remaining():
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+        with self._capture_lock:
+            if self._shutdown_complete:
+                return
+            if self._shutting_down:
+                raise StateError("application is already shutting down")
+            self._shutting_down = True
+            self._shutdown_attempt += 1
+            handles = list(self._capture_handles.values())
         try:
-            self.output.stop()
-        finally:
-            self.jobs.shutdown(wait=True)
-            self.close_case()
+            try:
+                self.output.stop()
+            finally:
+                for handle in handles:
+                    handle.session.stop()
+            with self.jobs.quiesce(timeout=remaining()):
+                for handle in list(self._capture_handles.values()):
+                    try:
+                        handle.session.stop()
+                        handle.finalize(timeout=remaining())
+                    except StorageError as exc:
+                        if exc.code != "SC_CAPTURE_EMPTY":
+                            raise
+                self._close_store()
+                self.jobs.shutdown(wait=True)
+            self._shutdown_complete = True
+        except BaseException:
+            with self._capture_lock:
+                self._shutting_down = False
+            raise

@@ -121,6 +121,9 @@ class CaptureSession:
         self._clip_count = np.zeros(channels, np.int64)
         self._done = threading.Event()
         self._state_lock = threading.RLock()
+        self._starting = False
+        self._startup_done = threading.Event()
+        self._startup_done.set()
         self.started_utc = utcnow()
         self._chunks: list[dict] = []
 
@@ -134,26 +137,70 @@ class CaptureSession:
                 pass
 
     def start(self) -> None:
-        if self.state is not SessionState.IDLE:
-            raise StateError(f"cannot start a session in state {self.state.value}")
-        self.backend.check_input(self.device, self.fs, self.nch)
-        self._stream = self.backend.open_input(self.device, self.fs, self.nch, self.blocksize, self._callback,
-                                               self._on_finished, exclusive=self.exclusive)
-        self.started_utc = utcnow()
-        self._writer = threading.Thread(target=self._write_loop, name="capture-writer", daemon=True)
-        self._set(SessionState.RUNNING)
-        self._writer.start()
+        with self._state_lock:
+            if self.state is not SessionState.IDLE or self._starting:
+                raise StateError(f"cannot start a session in state {self.state.value}")
+            self._starting = True
+            self._startup_done.clear()
+        stream = None
+        writer_started = False
+        failed = False
         try:
-            self._stream.start()
-        except Exception as exc:  # noqa: BLE001
-            self._error = f"device start failed: {exc}"
-            self._stop_evt.set()
-            self._writer.join(timeout=10)
-            raise DeviceError(self._error) from exc
+            # Drivers may block here. Stop/cancel must remain responsive and
+            # prevent the returned stream from reviving an already stopped session.
+            self.backend.check_input(self.device, self.fs, self.nch)
+            with self._state_lock:
+                if self.state is not SessionState.IDLE:
+                    raise StateError("capture stopped during startup")
+            stream = self.backend.open_input(self.device, self.fs, self.nch, self.blocksize, self._callback,
+                                            self._on_finished, exclusive=self.exclusive)
+            with self._state_lock:
+                if self.state is not SessionState.IDLE:
+                    raise StateError("capture stopped during startup")
+                self._stream = stream
+                self.started_utc = utcnow()
+                self._writer = threading.Thread(target=self._write_loop, name="capture-writer", daemon=True)
+                self._set(SessionState.RUNNING)
+                self._writer.start()
+                writer_started = True
+            try:
+                stream.start()
+            except Exception as exc:  # noqa: BLE001
+                self._error = f"device start failed: {exc}"
+                self._stop_evt.set()
+                raise DeviceError(self._error) from exc
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            # The writer can close the stream only after its start call returns.
+            self._startup_done.set()
+            if not writer_started:
+                if stream is not None:
+                    try:
+                        stream.stop()
+                        stream.close()
+                    except Exception:  # noqa: BLE001 - preserve the startup failure
+                        pass
+                    self._stream = None
+                with self._state_lock:
+                    self._starting = False
+                    if self.state is SessionState.STOPPING:
+                        self._set(SessionState.CANCELLED)
+                        self._done.set()
+                    elif self.state is SessionState.RUNNING:
+                        self._set(SessionState.FAILED)
+                        self._done.set()
+            else:
+                if failed:
+                    self._stop_evt.set()
+                    self._writer.join(timeout=10)
+                with self._state_lock:
+                    self._starting = False
 
     def stop(self) -> None:
         with self._state_lock:
-            if self.state in (SessionState.IDLE,):
+            if self.state is SessionState.IDLE and not self._starting:
                 self._set(SessionState.CANCELLED)
                 self._done.set()
                 return
@@ -164,8 +211,11 @@ class CaptureSession:
         self._stop_evt.set()
 
     def cancel(self) -> None:
-        self._cancel = True
-        self.stop()
+        with self._state_lock:
+            if self.state in TERMINAL:
+                return
+            self._cancel = True
+            self.stop()
 
     def wait(self, timeout: float | None = None) -> CaptureOutcome:
         if not self._done.wait(timeout):
@@ -235,6 +285,14 @@ class CaptureSession:
                     if len(block):
                         self.sink.write(block)
                         expected += len(block)
+            # No later queued block exposes drops at the end of a stream.
+            # The backend is now closed, so its final drop endpoint is stable.
+            if self._drops and not self._cancel:
+                end = self._drops[-1].start + self._drops[-1].frames
+                if self.max_frames is not None:
+                    end = min(end, self.max_frames)
+                while expected < end:
+                    expected += self._fill_gap(expected, end - expected, "queue_overflow")
             self._frames = expected
             if (self.max_frames is not None and expected < self.max_frames and not self._cancel
                     and not self._user_stop and not self._error):
@@ -259,6 +317,7 @@ class CaptureSession:
             self._done.set()
 
     def _close_stream(self) -> None:
+        self._startup_done.wait()
         st, self._stream = self._stream, None
         if st is not None:
             try:

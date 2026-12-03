@@ -477,7 +477,7 @@ class SettingsScreen(QWidget):
     def selftest(self):
         self.ctx.run(lambda c: self.ctx.app.selftest(),
                      lambda res: QMessageBox.information(self, "Self-test", "\n".join(f"{'PASS' if r['passed'] else 'FAIL'}  {r['name']}: {r['detail']}"
-                                                                                       for r in res)), label="Self-test")
+                                                                                       for r in res)), label="Self-test", case_bound=False)
 
     def loopback(self):
         if not confirm(self, "Loopback qualification", "Connect a cable from the selected output to the selected input, and turn "
@@ -485,7 +485,7 @@ class SettingsScreen(QWidget):
             return
         be, o, i = self.q_backend.currentData(), self.out_dev.value(), self.in_dev.value()
         self.ctx.run(lambda c: self.ctx.app.run_loopback(be, o, i), lambda rec: (self.refresh_q(), QMessageBox.information(
-            self, "Qualification", f"{rec['device']}: {rec['status']}")), label="Loopback qualification")
+            self, "Qualification", f"{rec['device']}: {rec['status']}")), label="Loopback qualification", case_bound=False)
 
     def refresh_q(self):
         fill_table(self.qtbl, [[r["device"], r["backend"], r["os"], r["build"], r["date"][:16], r["status"],
